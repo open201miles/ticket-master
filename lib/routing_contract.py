@@ -22,6 +22,17 @@ from typing import Any, Callable, Mapping, Sequence
 
 
 ROUTING_SCHEMA = 2
+HANDOFF_SCHEMA = "ellmos.ticket.handoff.v1"
+HANDOFF_FIELD = "HANDOFF"
+_HANDOFF_KEYS = frozenset({
+    "schema",
+    "previous_holder",
+    "reason",
+    "worktree",
+    "branch",
+    "last_note",
+    "recovered_at_utc",
+})
 DEFAULT_BINDING_TTL_DAYS = 7
 TICKET_KINDS = frozenset({"normal", "transfer", "fork"})
 TARGET_KINDS = frozenset({"any", "all", "grouped", "exact"})
@@ -34,6 +45,11 @@ _BASE_RE = re.compile(
 _FIELD_RE = re.compile(r"^(?P<name>[A-Z][A-Z0-9_]*):\s*(?P<value>.*)$")
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _SELECTOR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+_LOG_HEADING_RE = re.compile(r"^(?:VERLAUF\s*/\s*LOG|HISTORY\s*/\s*LOG)\s*$", re.IGNORECASE | re.MULTILINE)
+_LOG_END_RE = re.compile(r"^(?:LOESUNG|LÖSUNG|SOLUTION)\b.*$", re.IGNORECASE | re.MULTILINE)
+_CLOSING_RULE_RE = re.compile(r"^={10,}\s*$", re.MULTILINE)
+_WORKTREE_TOKEN_RE = re.compile(r'(?:^|\s)worktree=(?:"([^"]+)"|(\S+))')
+_BRANCH_TOKEN_RE = re.compile(r'(?:^|\s)branch=(?:"([^"]+)"|(\S+))')
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +144,172 @@ def update_fields(text: str, updates: Mapping[str, Any], *, log: str | None = No
         )
         lines.insert(min(insert_at, len(lines)), log)
     return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def _clean_optional_text(value: Any, *, ignore_placeholder: bool = False) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise RoutingContractError(f"expected string or null, got {type(value).__name__}")
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if ignore_placeholder and cleaned.startswith("<") and cleaned.endswith(">"):
+        return None
+    return cleaned
+
+
+def extract_last_note(text: str) -> str | None:
+    """Return the last meaningful entry from the ticket's VERLAUF/HISTORY section."""
+    heading = _LOG_HEADING_RE.search(text)
+    if heading is None:
+        return None
+    body_start = heading.end()
+    end_match = _LOG_END_RE.search(text, body_start)
+    closing_match = _CLOSING_RULE_RE.search(text, body_start)
+    candidates = [m.start() for m in (end_match, closing_match) if m is not None]
+    body_end = min(candidates) if candidates else len(text)
+    last_entry: str | None = None
+    for raw_line in text[body_start:body_end].splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if set(stripped) <= {"-", "="}:
+            continue
+        if stripped.startswith("#"):
+            continue
+        if stripped.startswith("<") and stripped.endswith(">"):
+            continue
+        if stripped.startswith("YYYY-MM-DD"):
+            continue
+        if re.match(r"^(?:DELEGIERT_AN|HANDOFF|SESSION|WORKTREE|BRANCH|session):", stripped):
+            continue
+        last_entry = stripped
+    return last_entry
+
+
+def _extract_workspace_hint(text: str) -> tuple[str | None, str | None]:
+    """Extract optional worktree/branch metadata from ticket fields or log tokens."""
+    fields = parse_fields(text)
+    worktree = _clean_optional_text(fields.get("WORKTREE"), ignore_placeholder=True)
+    branch = _clean_optional_text(fields.get("BRANCH"), ignore_placeholder=True)
+    if worktree is None:
+        for match in _WORKTREE_TOKEN_RE.finditer(text):
+            worktree = _clean_optional_text(match.group(1) or match.group(2))
+    if branch is None:
+        for match in _BRANCH_TOKEN_RE.finditer(text):
+            branch = _clean_optional_text(match.group(1) or match.group(2))
+    return worktree, branch
+
+
+def validate_handoff(value: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate and normalize a structured claim handoff object."""
+    if not isinstance(value, Mapping):
+        raise RoutingContractError("HANDOFF must be a JSON object")
+    extra = set(value) - _HANDOFF_KEYS
+    if extra:
+        raise RoutingContractError(f"HANDOFF contains unsupported keys: {', '.join(sorted(extra))}")
+    schema = value.get("schema")
+    if schema is not None and schema != HANDOFF_SCHEMA:
+        raise RoutingContractError(f"unsupported HANDOFF schema: {schema!r}")
+    holder = _clean_optional_text(value.get("previous_holder"))
+    if not holder:
+        raise RoutingContractError("HANDOFF requires non-empty previous_holder")
+    reason = _clean_optional_text(value.get("reason"))
+    if not reason:
+        raise RoutingContractError("HANDOFF requires non-empty reason")
+    raw_recovered = value.get("recovered_at_utc")
+    if not isinstance(raw_recovered, str) or not raw_recovered.strip():
+        raise RoutingContractError("HANDOFF requires recovered_at_utc timestamp")
+    try:
+        recovered_at_utc = utc_text(raw_recovered.strip())
+    except ValueError as exc:
+        raise RoutingContractError(f"HANDOFF recovered_at_utc is invalid: {raw_recovered!r}") from exc
+    return {
+        "schema": HANDOFF_SCHEMA,
+        "previous_holder": holder,
+        "reason": reason,
+        "worktree": _clean_optional_text(value.get("worktree")),
+        "branch": _clean_optional_text(value.get("branch")),
+        "last_note": _clean_optional_text(value.get("last_note")),
+        "recovered_at_utc": recovered_at_utc,
+    }
+
+
+def build_handoff(
+    *,
+    previous_holder: str,
+    reason: str,
+    worktree: str | None = None,
+    branch: str | None = None,
+    last_note: str | None = None,
+    recovered_at: datetime | str | None = None,
+    text: str | None = None,
+) -> dict[str, Any]:
+    """Build and validate a structured claim handoff payload."""
+    inferred_worktree, inferred_branch = _extract_workspace_hint(text) if text is not None else (None, None)
+    resolved_worktree = _clean_optional_text(worktree)
+    if resolved_worktree is None:
+        resolved_worktree = inferred_worktree
+    resolved_branch = _clean_optional_text(branch)
+    if resolved_branch is None:
+        resolved_branch = inferred_branch
+    resolved_note = _clean_optional_text(last_note)
+    if resolved_note is None and text is not None:
+        resolved_note = extract_last_note(text)
+    return validate_handoff({
+        "schema": HANDOFF_SCHEMA,
+        "previous_holder": previous_holder,
+        "reason": reason,
+        "worktree": resolved_worktree,
+        "branch": resolved_branch,
+        "last_note": resolved_note,
+        "recovered_at_utc": utc_text(recovered_at),
+    })
+
+
+def serialize_handoff(handoff: Mapping[str, Any]) -> str:
+    """Serialize a validated handoff object into canonical compact JSON."""
+    return _json(validate_handoff(handoff))
+
+
+def parse_handoff(raw: str | Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """Parse and validate a serialized or mapping HANDOFF payload, or return None if empty."""
+    if raw is None:
+        return None
+    if isinstance(raw, Mapping):
+        return validate_handoff(raw)
+    if not isinstance(raw, str):
+        raise RoutingContractError(f"HANDOFF must be a JSON string or mapping, got {type(raw).__name__}")
+    stripped = raw.strip()
+    if not stripped:
+        return None
+    try:
+        parsed = json.loads(stripped)
+    except json.JSONDecodeError as exc:
+        raise RoutingContractError("HANDOFF is not valid JSON") from exc
+    return validate_handoff(parsed)
+
+
+def read_handoff(ticket: Path | str) -> dict[str, Any] | None:
+    """Read and validate the structured HANDOFF field from a ticket file, if present."""
+    path = Path(ticket)
+    fields = parse_fields(path.read_text(encoding="utf-8"))
+    return parse_handoff(fields.get(HANDOFF_FIELD))
+
+
+def _handoff_log_line(host: str, handoff: Mapping[str, Any]) -> str:
+    day = str(handoff["recovered_at_utc"])[:10]
+    details = [f"previous_holder={handoff['previous_holder']}"]
+    if handoff.get("branch"):
+        details.append(f"branch={handoff['branch']}")
+    if handoff.get("worktree"):
+        details.append(f"worktree={handoff['worktree']}")
+    return (
+        f"{day} | ticket-master@{host} | "
+        f"Handoff ({handoff['reason']}): {', '.join(details)} "
+        f"— evidence: HANDOFF {handoff['recovered_at_utc']}"
+    )
 
 
 @dataclass(frozen=True)
@@ -561,6 +743,11 @@ def contract_errors(path: Path | str, *, now: datetime | str | None = None) -> l
             and not name.claim
             and _utc(view.binding_expires_at) <= _utc(now)):
         errors.append("expired binding still has a physical via segment")
+    if view.fields.get(HANDOFF_FIELD):
+        try:
+            parse_handoff(view.fields[HANDOFF_FIELD])
+        except RoutingContractError as exc:
+            errors.append(f"invalid HANDOFF: {exc}")
     return errors
 
 
@@ -1024,8 +1211,20 @@ def claim_contract(path: Path | str, *, host: str, actor: str, runner: str | Non
     return claimed
 
 
+def _previous_holder_for_contract(view: ContractView, fallback_host: str) -> str:
+    actor = (view.fields.get("CLAIMED_BY_ACTOR") or "").strip()
+    host = (view.fields.get("CLAIMED_BY_HOST") or view.name.claim or fallback_host).strip()
+    if actor and host:
+        return actor if "@" in actor else f"{actor}@{host}"
+    return actor or host
+
+
 def release_contract(path: Path | str, *, host: str,
-                     now: datetime | str | None = None) -> Path:
+                     now: datetime | str | None = None,
+                     reason: str | None = None,
+                     worktree: str | None = None,
+                     branch: str | None = None,
+                     handoff: Mapping[str, Any] | None = None) -> Path:
     """Release only the temporary claim; persistent target/via axes survive.
 
     Atomic: if the unclaimed name cannot be taken (duplicate ID, name occupied) nothing
@@ -1035,30 +1234,74 @@ def release_contract(path: Path | str, *, host: str,
     view = load_contract(path)
     if view.name.claim != host or view.fields.get("CLAIMED_BY_HOST") != host:
         raise ClaimDeniedError("only the current claimed host may release")
+    instant = _utc(now)
+    handoff_record: dict[str, Any] | None = None
+    if handoff is not None:
+        handoff_record = validate_handoff(handoff)
+    elif reason is not None:
+        clean_reason = _clean_optional_text(reason)
+        if not clean_reason:
+            raise RoutingContractError("handoff reason must be non-empty")
+        handoff_record = build_handoff(
+            previous_holder=_previous_holder_for_contract(view, host),
+            reason=clean_reason,
+            worktree=worktree,
+            branch=branch,
+            recovered_at=instant,
+            text=view.text,
+        )
     rows = _ledger_rows(view)
     for row in rows:
         if row.get("system") == host and row.get("status") == "claimed":
             row.update(status="pending", actor=None, claimed_at=None)
-    updates = {
+    updates: dict[str, Any] = {
         "CLAIMED_BY_HOST": "", "CLAIMED_BY_ACTOR": "", "CLAIMED_AT": "",
         "CLAIM_LEASE_UNTIL": "", "SYSTEM_LEDGER": rows,
     }
+    if handoff_record is not None:
+        updates[HANDOFF_FIELD] = handoff_record
+        log_line = _handoff_log_line(host, handoff_record)
+    else:
+        if view.fields.get(HANDOFF_FIELD):
+            updates[HANDOFF_FIELD] = ""
+        log_line = f"{utc_text(instant)}  Claim released by {host}."
     return _rewrite_then_move(
         path,
-        update_fields(view.text, updates, log=f"{utc_text(now)}  Claim released by {host}."),
+        update_fields(view.text, updates, log=log_line),
         path.parent,
         _render_name(view.name.stem, view.name.target,
                      view.fields.get("MODEL_SELECTOR") or None, None),
     )
 
 
-def recover_expired_claim(path: Path | str, *, now: datetime | str | None = None) -> Path:
-    """Recover a crashed claim only after its absolute lease has expired."""
+def recover_expired_claim(path: Path | str, *, now: datetime | str | None = None,
+                          reason: str = "lease_expired",
+                          worktree: str | None = None,
+                          branch: str | None = None) -> Path:
+    """Recover a crashed claim only after its absolute lease has expired, recording a handoff."""
     view = load_contract(path)
-    lease = view.fields.get("CLAIM_LEASE_UNTIL")
-    if not view.name.claim or not lease or _utc(lease) > _utc(now):
+    lease = (view.fields.get("CLAIM_LEASE_UNTIL") or "").strip()
+    if not view.name.claim or not lease:
         raise ClaimDeniedError("claim lease is not expired")
-    return release_contract(path, host=view.name.claim, now=now)
+    try:
+        expiry = _utc(lease)
+    except ValueError:
+        raise ClaimDeniedError(f"claim lease is unreadable: {lease!r}") from None
+    instant = _utc(now)
+    if expiry > instant:
+        raise ClaimDeniedError("claim lease is not expired")
+    clean_reason = _clean_optional_text(reason)
+    if not clean_reason:
+        raise RoutingContractError("handoff reason must be non-empty")
+    handoff = build_handoff(
+        previous_holder=_previous_holder_for_contract(view, view.name.claim),
+        reason=clean_reason,
+        worktree=worktree,
+        branch=branch,
+        recovered_at=instant,
+        text=view.text,
+    )
+    return release_contract(path, host=view.name.claim, now=instant, handoff=handoff)
 
 
 def normalize_expired_binding(path: Path | str, *,
@@ -1197,11 +1440,14 @@ def complete_contract(path: Path | str, *, host: str, solved_dir: Path | str,
         denial="completion requires the matching active claim")
     if not completion_ready(view):
         raise ClaimDeniedError("not every required system ledger row is done")
-    text = update_fields(view.text, {
+    completion_updates: dict[str, Any] = {
         "STATUS": "SOLVED",
         "CLAIMED_BY_HOST": "", "CLAIMED_BY_ACTOR": "", "CLAIMED_AT": "",
         "CLAIM_LEASE_UNTIL": "",
-    }, log=f"{utc_text(now)}  Contract completed by final target {host}.")
+    }
+    if view.fields.get(HANDOFF_FIELD):
+        completion_updates[HANDOFF_FIELD] = ""
+    text = update_fields(view.text, completion_updates, log=f"{utc_text(now)}  Contract completed by final target {host}.")
     target_name = _render_name(view.name.stem, view.name.target,
                                view.fields.get("MODEL_SELECTOR") or None, None)
     return _rewrite_then_move(path, text, solved_dir, target_name)

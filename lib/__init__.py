@@ -7,12 +7,19 @@ and mutate schema-v2 contracts only through the lease-aware routing helpers.
 """
 
 from .routing_contract import (
+    HANDOFF_SCHEMA,
+    build_handoff,
     build_route_intent,
     claim_contract,
     complete_contract,
     load_contract,
+    parse_handoff,
+    read_handoff,
     record_receipt,
+    recover_expired_claim,
     release_contract,
+    serialize_handoff,
+    validate_handoff,
 )
 from .ticket_writer import create, create_routed_ticket
 from .message_route_contract import (
@@ -47,7 +54,9 @@ from .trithon_shadow import (
 )
 
 __all__ = [
+    "HANDOFF_SCHEMA",
     "append_ticket_note",
+    "build_handoff",
     "build_route_intent",
     "build_message_route_intent",
     "MESSAGE_ROUTE_SCHEMA",
@@ -60,14 +69,19 @@ __all__ = [
     "IntakeValidationError",
     "AdapterResponse",
     "load_contract",
+    "parse_handoff",
     "preview_intake",
+    "read_handoff",
     "render_form",
     "record_receipt",
+    "recover_expired_claim",
     "release_contract",
+    "serialize_handoff",
     "submit_intake",
     "tray_preview",
     "tray_submit",
     "update_ticket_note",
+    "validate_handoff",
     "validate_route_intent",
     "web_dispatch",
     "web_preview",
