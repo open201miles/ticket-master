@@ -44,7 +44,7 @@ __all__ = [
 ]
 
 _LOESUNG_BLOCK_RE = re.compile(
-    r"(?m)^(?P<delim>-{10,}\s*\n)?(?P<header>(?:##\s*)?(?:LOESUNG|SOLUTION|RESOLUTION)[^\n]*)",
+    r"(?m)^(?P<delim>-{10,}\s*\n)?(?P<header>(?:##\s*)?(?:LOESUNG|SOLUTION|RESOLUTION)(?![A-Za-z0-9_]*:)[^\n]*)",
     re.IGNORECASE,
 )
 
