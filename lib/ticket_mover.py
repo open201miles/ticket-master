@@ -46,25 +46,36 @@ try:  # package import
         require_tickets_dir, resolve_config_path, resolve_queue_alias, resolve_tickets_dir, tm_config,
     )
     from . import bach_lease
-    from .ticket_note import update_ticket_note
+    from .ticket_note import insert_verlauf_entry, update_ticket_note
     from .session_provenance import (
         SessionProvenanceError, resolve_session_provenance,
     )
     from .routing_contract import (
         ClaimDeniedError,
+        HANDOFF_FIELD,
+        HANDOFF_SCHEMA,
         ROUTING_SCHEMA,
         RoutingContractError,
         StaleContentError,
+        _atomic_write_bytes,
+        _handoff_log_line,
+        _utc,
+        build_handoff,
         claim_contract,
         complete_contract,
         content_hash,
+        extract_last_note,
         parse_fields,
+        parse_handoff,
         parse_ticket_name,
         normalize_expired_binding,
+        read_handoff,
         record_receipt,
         recover_expired_claim,
         release_contract,
+        serialize_handoff,
         update_fields,
+        validate_handoff,
     )
     from .ticket_freigabe import FreigabeError, freigabe_state, mark_freigabe, stamp_freigabe_id
     from .decision_readback import (
@@ -87,25 +98,36 @@ except ImportError:  # direct import from lib on sys.path
         require_tickets_dir, resolve_config_path, resolve_queue_alias, resolve_tickets_dir, tm_config,
     )
     import bach_lease
-    from ticket_note import update_ticket_note
+    from ticket_note import insert_verlauf_entry, update_ticket_note
     from session_provenance import (
         SessionProvenanceError, resolve_session_provenance,
     )
     from routing_contract import (
         ClaimDeniedError,
+        HANDOFF_FIELD,
+        HANDOFF_SCHEMA,
         ROUTING_SCHEMA,
         RoutingContractError,
         StaleContentError,
+        _atomic_write_bytes,
+        _handoff_log_line,
+        _utc,
+        build_handoff,
         claim_contract,
         complete_contract,
         content_hash,
+        extract_last_note,
         parse_fields,
+        parse_handoff,
         parse_ticket_name,
         normalize_expired_binding,
+        read_handoff,
         record_receipt,
         recover_expired_claim,
         release_contract,
+        serialize_handoff,
         update_fields,
+        validate_handoff,
     )
     from ticket_freigabe import FreigabeError, freigabe_state, mark_freigabe, stamp_freigabe_id
     from decision_readback import (
@@ -124,14 +146,20 @@ __all__ = [
     "ClaimDeniedError",
     "DuplicateTicketIdError",
     "FreigabeError",
+    "HANDOFF_SCHEMA",
     "HostIdentityError",
     "NestedLifecycleDestinationError",
+    "RoutingContractError",
     "TicketCollisionError",
     "backfill_leases",
+    "build_handoff",
     "claim_contract",
     "claim_contract_current_host",
     "claim_current_host",
+    "extract_last_note",
     "maintain_lease_cache",
+    "parse_handoff",
+    "read_handoff",
     "verify_claim_host",
     "complete_contract",
     "move_ticket",
@@ -144,7 +172,9 @@ __all__ = [
     "mark_freigabe",
     "release_claim",
     "release_contract",
+    "serialize_handoff",
     "stamp_freigabe_id",
+    "validate_handoff",
 ]
 
 # Ordner, in denen ein Host-Suffix "ich arbeite gerade daran" bedeutet. NUR
@@ -582,8 +612,83 @@ def _has_routing_contract(source: Path) -> bool:
     return fields.get("ROUTING_SCHEMA") == str(ROUTING_SCHEMA)
 
 
+def _legacy_previous_holder(text: str, existing_host: str) -> str:
+    """Resolve the previous holder from active/last DELEGIERT_AN marker or host suffix."""
+    standalone = re.search(
+        r"(?m)^DELEGIERT_AN:[ \t]*(?P<agent>\S+)",
+        text,
+    )
+    if standalone:
+        return standalone.group("agent")
+    matches = list(DELEGATION_MARKER_RE.finditer(text))
+    if matches:
+        return matches[-1].group("agent")
+    return existing_host
+
+
+def _rewrite_legacy_handoff_and_move(
+    source: Path,
+    *,
+    host: str,
+    claimed_name: str,
+    existing_host: str,
+    reason: str,
+    worktree: str | None,
+    branch: str | None,
+    now: datetime | str | None,
+) -> Path:
+    """Persist structured HANDOFF + VERLAUF note on a legacy stale claim and rename it."""
+    planned = move_ticket(source, source.parent, new_name=claimed_name, dry_run=True)
+    raw_bytes = source.read_bytes()
+    has_crlf = b"\r\n" in raw_bytes
+    eol = "\r\n" if has_crlf else "\n"
+    has_bom = raw_bytes.startswith(b"\xef\xbb\xbf")
+    decoded_text = raw_bytes.decode("utf-8-sig" if has_bom else "utf-8")
+    normalized_text = decoded_text.replace("\r\n", "\n")
+
+    previous_holder = _legacy_previous_holder(normalized_text, existing_host)
+    handoff = build_handoff(
+        previous_holder=previous_holder,
+        reason=reason,
+        worktree=worktree,
+        branch=branch,
+        recovered_at=now,
+        text=normalized_text,
+    )
+    cleaned = _STANDALONE_DELEGATION_LINE_RE.sub("", normalized_text)
+    log_line = _handoff_log_line(host, handoff)
+    has_log_section = bool(
+        re.search(
+            r"(?im)^(?:VERLAUF\s*/\s*LOG|HISTORY\s*/\s*LOG|LOESUNG|LÖSUNG|SOLUTION)\b",
+            cleaned,
+        )
+    )
+    if has_log_section:
+        updated_text = update_fields(cleaned, {HANDOFF_FIELD: handoff})
+        updated_text = insert_verlauf_entry(updated_text, log_line)
+    else:
+        updated_text = update_fields(cleaned, {HANDOFF_FIELD: handoff}, log=log_line)
+
+    final_text = updated_text.replace("\n", eol)
+    written_bytes = (b"\xef\xbb\xbf" if has_bom else b"") + final_text.encode("utf-8")
+    _atomic_write_bytes(source, written_bytes)
+    try:
+        return move_ticket(source, source.parent, new_name=claimed_name)
+    except BaseException:
+        if (source.is_file() and source.read_bytes() == written_bytes
+                and not (planned.is_file() and planned.read_bytes() == written_bytes)):
+            _atomic_write_bytes(source, raw_bytes)
+        raise
+
+
 def claim_current_host(ticket: Path | str, *, claim_host: str, sync_root: Path | str,
-                       dry_run: bool = False) -> Path:
+                       dry_run: bool = False,
+                       recover_expired: bool = False,
+                       reason: str | None = None,
+                       worktree: str | None = None,
+                       branch: str | None = None,
+                       stale_after_hours: float = DELEGATION_STALE_AFTER_HOURS,
+                       now: datetime | str | None = None) -> Path:
     """Fail-closed legacy claim after verifying the asserted claim host."""
     source = Path(ticket)
     if not source.is_file():
@@ -599,6 +704,11 @@ def claim_current_host(ticket: Path | str, *, claim_host: str, sync_root: Path |
         raise HostIdentityError(f"cannot claim invalid ticket name: {source.name}") from exc
     if parsed.is_v2 or _has_routing_contract(source):
         raise HostIdentityError("routing-v2 tickets must use claim_contract()")
+    match = TICKET_FILENAME_RE.match(source.name)
+    if not match:
+        raise HostIdentityError(f"cannot build legacy claim name: {source.name}")
+    slug = f"_{match.group('slug')}" if match.group("slug") else ""
+    claimed_name = f"T-{match.group('date')}-{match.group('number')}{slug}.{host}.txt"
     existing = claim_suffix(source.name)
     if existing:
         if existing.casefold() == host.casefold():
@@ -606,14 +716,43 @@ def claim_current_host(ticket: Path | str, *, claim_host: str, sync_root: Path |
             if fallback_reason is not None:
                 _record_fallback_verlauf(source, host=host, reason=fallback_reason)
             return source
-        raise HostIdentityError(
-            f"ticket is already claimed by {existing!r}; verified live host is {host!r}"
-        )
-    match = TICKET_FILENAME_RE.match(source.name)
-    if not match:
-        raise HostIdentityError(f"cannot build legacy claim name: {source.name}")
-    slug = f"_{match.group('slug')}" if match.group("slug") else ""
-    claimed_name = f"T-{match.group('date')}-{match.group('number')}{slug}.{host}.txt"
+        if not recover_expired:
+            raise HostIdentityError(
+                f"ticket is already claimed by {existing!r}; verified live host is {host!r}"
+            )
+        check_now = _utc(now).timestamp() if now is not None else None
+        if is_actively_delegated(source, now=check_now, stale_after_hours=stale_after_hours):
+            raise HostIdentityError(
+                f"ticket is actively delegated on {existing!r}; refusing expired-claim takeover"
+            )
+        takeover_reason = (reason or "lease_expired").strip()
+        if not takeover_reason:
+            raise RoutingContractError("handoff reason must be non-empty")
+        if dry_run:
+            return move_ticket(source, source.parent, new_name=claimed_name, dry_run=True)
+        # Preflight move before acquiring a lease or mutating the ticket.
+        move_ticket(source, source.parent, new_name=claimed_name, dry_run=True)
+        leased, fallback_reason = _lease_take(source, host, dry_run)
+        try:
+            claimed = _rewrite_legacy_handoff_and_move(
+                source,
+                host=host,
+                claimed_name=claimed_name,
+                existing_host=existing,
+                reason=takeover_reason,
+                worktree=worktree,
+                branch=branch,
+                now=now,
+            )
+        except BaseException:
+            if leased:
+                _lease_warn(source.name, "return", reason_code="ticket_claim_rollback")
+            elif fallback_reason is not None:
+                bach_lease.clear_pending_lease(source.name)
+            raise
+        if fallback_reason is not None:
+            _record_fallback_verlauf(claimed, host=host, reason=fallback_reason)
+        return claimed
     leased, fallback_reason = _lease_take(source, host, dry_run)
     try:
         claimed = move_ticket(source, source.parent, new_name=claimed_name, dry_run=dry_run)
@@ -631,7 +770,12 @@ def claim_current_host(ticket: Path | str, *, claim_host: str, sync_root: Path |
 def claim_contract_current_host(ticket: Path | str, *, claim_host: str,
                                 sync_root: Path | str, actor: str,
                                 runner: str | None = None,
-                                dry_run: bool = False) -> Path:
+                                dry_run: bool = False,
+                                recover_expired: bool = False,
+                                reason: str | None = None,
+                                worktree: str | None = None,
+                                branch: str | None = None,
+                                now: datetime | str | None = None) -> Path:
     """Fail-closed routing-v2 claim via claim_contract() after host verification.
 
     The CLI counterpart that `claim_current_host` deliberately refuses for v2
@@ -657,9 +801,46 @@ def claim_contract_current_host(ticket: Path | str, *, claim_host: str,
         raise HostIdentityError(
             "legacy tickets must use --claim-current-host, not claim_contract()"
         )
+    if recover_expired and parsed.claim:
+        try:
+            from .routing_contract import _render_name, load_contract
+        except ImportError:
+            from routing_contract import _render_name, load_contract
+        if dry_run:
+            view = load_contract(source)
+            lease = (view.fields.get("CLAIM_LEASE_UNTIL") or "").strip()
+            if not lease:
+                raise ClaimDeniedError("claim lease is not expired")
+            try:
+                expiry = _utc(lease)
+            except ValueError:
+                raise ClaimDeniedError(f"claim lease is unreadable: {lease!r}") from None
+            instant = _utc(now)
+            if expiry > instant:
+                raise ClaimDeniedError("claim lease is not expired")
+            expired_binding = bool(
+                view.binding_expires_at and view.binding_expires_at != "never"
+                and _utc(view.binding_expires_at) <= instant
+            )
+            final_name = _render_name(
+                view.name.stem,
+                view.name.target,
+                None if expired_binding else view.name.via,
+                host,
+            )
+            return move_ticket(source, source.parent, new_name=final_name, dry_run=True)
+        source = recover_expired_claim(
+            source,
+            now=now,
+            reason=(reason or "lease_expired"),
+            worktree=worktree,
+            branch=branch,
+        )
     leased, fallback_reason = _lease_take(source, host, dry_run)
     try:
-        claimed = claim_contract(source, host=host, actor=actor, runner=runner, dry_run=dry_run)
+        claimed = claim_contract(
+            source, host=host, actor=actor, runner=runner, now=now, dry_run=dry_run
+        )
     except BaseException:
         if leased:
             _lease_warn(source.name, "return", reason_code="ticket_claim_rollback")
@@ -1628,6 +1809,21 @@ def _cli(argv: list[str] | None = None) -> int:
                         help=("Claim a routing-v2 TICKET via claim_contract() after live "
                               "host + self-slot verification. Requires --host, --sync-root "
                               "and --agent; optional --runner and --dry-run."))
+    parser.add_argument("--recover-expired-claim", metavar="TICKET",
+                        help=("Recover an expired routing-v2 claim via recover_expired_claim(), "
+                              "recording a structured HANDOFF payload."))
+    parser.add_argument("--recover-expired", action="store_true",
+                        help=("When claiming with --claim-current-host or "
+                              "--claim-contract-current-host, allow recovering a stale/expired "
+                              "foreign claim and recording a structured HANDOFF."))
+    parser.add_argument("--reason",
+                        help="Handoff reason for --recover-expired-claim / --recover-expired (default: lease_expired).")
+    parser.add_argument("--worktree",
+                        help="Optional git worktree path to record in HANDOFF.")
+    parser.add_argument("--branch",
+                        help="Optional git branch name to record in HANDOFF.")
+    parser.add_argument("--json", action="store_true", dest="as_json",
+                        help="Emit JSON (including structured handoff if present) for claim/recovery commands.")
     parser.add_argument("--verify-claim-host", metavar="HOST",
                         help=("Verify an asserted host before any legacy or routing-v2 "
                               "claim. Requires --sync-root."))
@@ -1701,6 +1897,7 @@ def _cli(argv: list[str] | None = None) -> int:
     if any(freigabe_ops) and (args.source or args.dest_dir or args.release_session
                               or args.claim_current_host
                               or args.claim_contract_current_host
+                              or args.recover_expired_claim
                               or args.mark_delegated
                               or args.backfill_leases
                               or args.renew_leases):
@@ -1743,6 +1940,7 @@ def _cli(argv: list[str] | None = None) -> int:
 
     if args.verify_claim_host:
         if (args.claim_current_host or args.claim_contract_current_host
+                or args.recover_expired_claim
                 or args.mark_delegated or args.release_session
                 or args.backfill_leases or args.renew_leases
                 or args.source or args.dest_dir or args.dry_run):
@@ -1761,6 +1959,7 @@ def _cli(argv: list[str] | None = None) -> int:
 
     if args.backfill_leases:
         if (args.renew_leases or args.claim_current_host or args.claim_contract_current_host
+                or args.recover_expired_claim
                 or args.mark_delegated or args.release_session or args.source or args.dest_dir):
             parser.error("--backfill-leases cannot be combined with another operation")
         try:
@@ -1783,6 +1982,7 @@ def _cli(argv: list[str] | None = None) -> int:
 
     if args.renew_leases:
         if (args.backfill_leases or args.claim_current_host or args.claim_contract_current_host
+                or args.recover_expired_claim
                 or args.mark_delegated or args.release_session or args.source or args.dest_dir
                 or args.dry_run):
             parser.error("--renew-leases cannot be combined with another operation")
@@ -1849,6 +2049,74 @@ def _cli(argv: list[str] | None = None) -> int:
         failed_backfill = any(status == "FAILED" for _, status, _ in backfill_results)
         return 1 if (failed_renew or failed_hygiene or failed_backfill) else 0
 
+    if args.recover_expired_claim:
+        if (args.claim_current_host or args.claim_contract_current_host
+                or args.mark_delegated or args.release_session
+                or args.source or args.dest_dir):
+            parser.error("--recover-expired-claim cannot be combined with another operation")
+        try:
+            if args.dry_run:
+                try:
+                    from .routing_contract import _previous_holder_for_contract, _render_name, load_contract
+                except ImportError:
+                    from routing_contract import _previous_holder_for_contract, _render_name, load_contract
+                src_path = Path(args.recover_expired_claim)
+                view = load_contract(src_path)
+                lease = (view.fields.get("CLAIM_LEASE_UNTIL") or "").strip()
+                if not view.name.claim or not lease:
+                    raise ClaimDeniedError("claim lease is not expired")
+                try:
+                    expiry = _utc(lease)
+                except ValueError:
+                    raise ClaimDeniedError(f"claim lease is unreadable: {lease!r}") from None
+                instant = _utc(None)
+                if expiry > instant:
+                    raise ClaimDeniedError("claim lease is not expired")
+                unclaimed_target = _render_name(
+                    view.name.stem,
+                    view.name.target,
+                    view.fields.get("MODEL_SELECTOR") or None,
+                    None,
+                )
+                target = move_ticket(src_path, src_path.parent, new_name=unclaimed_target, dry_run=True)
+                preview_reason = (args.reason or "lease_expired").strip()
+                if not preview_reason:
+                    raise RoutingContractError("handoff reason must be non-empty")
+                handoff = build_handoff(
+                    previous_holder=_previous_holder_for_contract(view, view.name.claim),
+                    reason=preview_reason,
+                    worktree=args.worktree,
+                    branch=args.branch,
+                    recovered_at=instant,
+                    text=view.text,
+                )
+            else:
+                target = recover_expired_claim(
+                    args.recover_expired_claim,
+                    reason=(args.reason or "lease_expired"),
+                    worktree=args.worktree,
+                    branch=args.branch,
+                )
+                handoff = read_handoff(target)
+        except (HostIdentityError, RoutingContractError, TicketCollisionError,
+                FileNotFoundError, RuntimeError, ValueError) as exc:
+            if args.as_json:
+                print(json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2))
+            else:
+                print(f"REFUSED: {exc}")
+            return 1
+        if args.as_json:
+            print(json.dumps({
+                "operation": "recover_expired_claim",
+                "path": str(target),
+                "dry_run": args.dry_run,
+                "handoff": handoff,
+            }, ensure_ascii=False, indent=2))
+        else:
+            label = "WOULD RECOVER" if args.dry_run else "RECOVERED"
+            print(f"{label}: {target}")
+        return 0
+
     if args.claim_current_host:
         if (args.claim_contract_current_host or args.mark_delegated
                 or args.release_session or args.source or args.dest_dir):
@@ -1859,13 +2127,28 @@ def _cli(argv: list[str] | None = None) -> int:
             target = claim_current_host(
                 args.claim_current_host, claim_host=args.host,
                 sync_root=args.sync_root, dry_run=args.dry_run,
+                recover_expired=args.recover_expired,
+                reason=args.reason, worktree=args.worktree, branch=args.branch,
             )
-        except (HostIdentityError, TicketCollisionError, FileNotFoundError,
-                RuntimeError, ValueError) as exc:
-            print(f"REFUSED: {exc}")
+            handoff = read_handoff(args.claim_current_host if args.dry_run else target)
+        except (HostIdentityError, RoutingContractError, TicketCollisionError,
+                FileNotFoundError, RuntimeError, ValueError) as exc:
+            if args.as_json:
+                print(json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2))
+            else:
+                print(f"REFUSED: {exc}")
             return 1
-        label = "WOULD CLAIM" if args.dry_run else "CLAIMED"
-        print(f"{label}: {target}")
+        if args.as_json:
+            print(json.dumps({
+                "operation": "claim_current_host",
+                "path": str(target),
+                "host": args.host,
+                "dry_run": args.dry_run,
+                "handoff": handoff,
+            }, ensure_ascii=False, indent=2))
+        else:
+            label = "WOULD CLAIM" if args.dry_run else "CLAIMED"
+            print(f"{label}: {target}")
         return 0
 
     if args.claim_contract_current_host:
@@ -1877,14 +2160,28 @@ def _cli(argv: list[str] | None = None) -> int:
             target = claim_contract_current_host(
                 args.claim_contract_current_host, claim_host=args.host,
                 sync_root=args.sync_root, actor=args.agent, runner=args.runner,
-                dry_run=args.dry_run,
+                dry_run=args.dry_run, recover_expired=args.recover_expired,
+                reason=args.reason, worktree=args.worktree, branch=args.branch,
             )
+            handoff = read_handoff(args.claim_contract_current_host if args.dry_run else target)
         except (HostIdentityError, RoutingContractError, TicketCollisionError,
                 FileNotFoundError, RuntimeError, ValueError) as exc:
-            print(f"REFUSED: {exc}")
+            if args.as_json:
+                print(json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2))
+            else:
+                print(f"REFUSED: {exc}")
             return 1
-        label = "WOULD CLAIM" if args.dry_run else "CLAIMED"
-        print(f"{label}: {target}")
+        if args.as_json:
+            print(json.dumps({
+                "operation": "claim_contract_current_host",
+                "path": str(target),
+                "host": args.host,
+                "dry_run": args.dry_run,
+                "handoff": handoff,
+            }, ensure_ascii=False, indent=2))
+        else:
+            label = "WOULD CLAIM" if args.dry_run else "CLAIMED"
+            print(f"{label}: {target}")
         return 0
 
     if args.mark_delegated:

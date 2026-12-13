@@ -111,6 +111,9 @@ include = ["lib*", "bin*", "ticket_master_runtime*"]
 "share/ticket-master/contracts/messages/v1" = [
     "contracts/messages/v1/*.json",
 ]
+"share/ticket-master/contracts/handoff/v1" = [
+    "contracts/handoff/v1/*.json",
+]
 "share/ticket-master/config" = [
     "config/messages-line.example.json",
     "config/log-registry.example.json",
