@@ -9,22 +9,26 @@
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability, please **do not** open a public GitHub
-issue. Instead, report it privately:
+If you discover a security vulnerability, please **do not** put vulnerability
+details into a public GitHub issue. Instead, report it privately:
 
-1. Open a [GitHub Security Advisory](https://github.com/open201miles/ticket-master/security/advisories/new)
-   in this repository, or
-2. Send a brief description to the maintainer via the contact on
-   [github.com/lukisch](https://github.com/lukisch).
+1. If the [advisory form](https://github.com/open201miles/ticket-master/security/advisories/new) shows a private reporting form, submit the
+   report there.
+2. Private vulnerability reporting is currently not enabled for this repository.
+   If the link shows no form, open a [detail-free security contact request](https://github.com/open201miles/ticket-master/issues/new?title=Security%20contact%20request)
+   that contains only the words "Security contact request" - no vulnerability
+   details, logs, paths or data. A maintainer will then arrange a private
+   channel. There is no monitored security mailbox; please do not report by
+   e-mail.
 
-Please include:
+Please include in the private report:
 - A description of the vulnerability
 - Steps to reproduce or a proof-of-concept
 - The potential impact
 
-### Response Times & SLA
+### Response Targets
 
-You can expect:
+These are best-effort maintainer targets, not a contractual guarantee:
 - An initial acknowledgement within **48 hours**.
 - A preliminary assessment and triage classification within **5 business days**.
 - A fix, mitigation plan, or security advisory within **30 days** where feasible.
@@ -52,7 +56,7 @@ You can expect:
 | `INV-AUDITOR-07` | Auditor Bridge | Fail-closed sparmodus token budget gate for `system-auditor`. |
 | `INV-UNPRIV-08` | Non-Elevation | Strict unprivileged `RunAsInvoker` user-mode execution. |
 | `INV-PORTABLE-09` | 0 Dependencies | Pure Python standard library (`dependencies = []`). |
-| `INV-SLA-10` | 48h SLA | Committed 48-hour response SLA and multi-OS CI testing matrix. |
+| `INV-SLA-10` | 48h target | Best-effort 48-hour response target and multi-OS CI testing matrix. |
 
 ---
 
@@ -67,18 +71,19 @@ You can expect:
 
 ### Meldung von Sicherheitslücken
 
-Wenn Sie eine Sicherheitslücke entdecken, eröffnen Sie bitte **kein** öffentliches GitHub-Issue. Melden Sie diese stattdessen vertraulich:
+Wenn Sie eine Sicherheitslücke entdecken, schreiben Sie bitte **keine** Details dazu in ein öffentliches GitHub-Issue. Melden Sie sie stattdessen vertraulich:
 
-1. Über einen privaten [GitHub Security Advisory](https://github.com/open201miles/ticket-master/security/advisories/new) in diesem Repository, oder
-2. Über die Kontaktmöglichkeiten des Maintainers auf [github.com/lukisch](https://github.com/lukisch).
+1. Zeigt das [Advisory-Formular](https://github.com/open201miles/ticket-master/security/advisories/new) ein privates Meldeformular, reichen Sie die Meldung dort ein.
+2. Private Schwachstellenmeldungen sind für dieses Repository derzeit nicht aktiviert. Zeigt der Link kein Formular, eröffnen Sie eine [detailfreie Kontaktanfrage](https://github.com/open201miles/ticket-master/issues/new?title=Security%20contact%20request), die nur die Worte „Security contact request“ enthält, ohne Schwachstellendetails, Logs, Pfade oder Daten. Ein Maintainer vereinbart dann einen vertraulichen Kanal. Ein überwachtes Sicherheitspostfach gibt es nicht; bitte nicht per E-Mail melden.
 
-Bitte fügen Sie der Meldung Folgendes bei:
+Bitte fügen Sie der vertraulichen Meldung Folgendes bei:
 - Eine Beschreibung der Schwachstelle
 - Schritte zur Reproduktion oder ein Proof-of-Concept
 - Eine Einschätzung der potenziellen Auswirkungen
 
-### Reaktionszeiten & SLA
+### Reaktionsziele
 
+Dies sind Best-Effort-Ziele der Maintainer, keine vertragliche Zusage:
 - **48 Stunden:** Erste Bestätigung des Eingangs der Meldung.
 - **5 Werktage:** Vorläufige Sicherheitsbewertung, Schweregrad-Einstufung und Triage.
 - **30 Tage:** Bereitstellung eines Patches, Workarounds oder Sicherheitshinweises (wo machbar).
@@ -104,4 +109,4 @@ Bitte fügen Sie der Meldung Folgendes bei:
 | `INV-AUDITOR-07` | Auditor-Brücke | Fail-Closed Token-Sparmodus-Gate für `system-auditor`. |
 | `INV-UNPRIV-08` | Keine Elevation | Strikte unprivilegierte `RunAsInvoker`-Benutzermodus-Ausführung. |
 | `INV-PORTABLE-09` | 0 Abhängigkeiten | Reine Python-Standardbibliothek (`dependencies = []`). |
-| `INV-SLA-10` | 48h SLA | Verbindliche 48h-Sicherheits-Reaktionszeit und Multi-OS-CI-Matrix. |
+| `INV-SLA-10` | 48h-Ziel | 48h-Sicherheits-Reaktionsziel nach bestem Bemühen und Multi-OS-CI-Matrix. |
