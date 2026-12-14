@@ -354,7 +354,7 @@ sequenceDiagram
    - Zero-Copyleft Isolation Guarantee (100% Permissive Open Source Stack: MIT, PSF-2.0)
    - Zero Mandatory Dependencies (Python Standard Library Core Runtime: dependencies = [])
    - Statutory Liability Disclaimer (§ 521 BGB Gefälligkeitsrecht)
-   - Best-Effort 48-Hour Security Response Target (GitHub private vulnerability reporting)
+   - Best-Effort 48-Hour Security Response Target (see SECURITY.md)
 ========================================================================================================================
 ```
 
@@ -849,7 +849,8 @@ This project is an unpaid open-source donation. Liability is limited to intent a
 
 ### Security Disclosures & Response SLA
 
-- Vulnerability reports should be submitted privately via [GitHub Security Advisories](https://github.com/open201miles/ticket-master/security/advisories/new) or directly to the maintainer.
+- Vulnerability reports go through [GitHub private vulnerability reporting](https://github.com/open201miles/ticket-master/security/advisories/new). It is currently not enabled for this repository; until then, open a [detail-free security contact request](https://github.com/open201miles/ticket-master/issues/new?title=Security%20contact%20request) and a maintainer will arrange a private channel. There is no monitored security mailbox.
+- Response targets are best effort, not a contractual guarantee:
 - **48 Hours:** Initial acknowledgement of received vulnerability disclosures.
 - **5 Business Days:** Initial security assessment, severity classification, and triage.
 - Details and German policy: [`SECURITY.md`](SECURITY.md).

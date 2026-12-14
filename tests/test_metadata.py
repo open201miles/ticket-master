@@ -225,8 +225,9 @@ def test_no_undeliverable_security_contacts_20261123():
     """Security reports must go through a channel that exists.
 
     `ellmos.ai` and `open-bricks.org` do not resolve and `lukasgeiger.com` has no
-    mail exchanger (see ellmos-ai/ellmos-homebase-mcp#21); the supported channel
-    is GitHub private vulnerability reporting.
+    mail exchanger (see ellmos-ai/ellmos-homebase-mcp#21). Private vulnerability
+    reporting is not enabled for this repository (2026-12-14), so the docs must
+    also name the detail-free "Security contact request" issue as fallback.
     """
     dead = (
         "security@ellmos.ai",
@@ -238,6 +239,10 @@ def test_no_undeliverable_security_contacts_20261123():
         text = (REPO_ROOT / name).read_text(encoding="utf-8")
         for address in dead:
             assert address not in text, f"{name} still advertises {address}"
+    for name in ("SECURITY.md", "README.md", "README_de.md"):
+        text = (REPO_ROOT / name).read_text(encoding="utf-8")
+        assert "issues/new?title=Security%20contact%20request" in text, f"{name} lacks the contact-request fallback"
+    assert "best-effort maintainer targets" in (REPO_ROOT / "SECURITY.md").read_text(encoding="utf-8")
 
 
 def test_ellmos_module_manifest_validity():

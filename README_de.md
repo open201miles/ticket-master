@@ -339,7 +339,7 @@ sequenceDiagram
    - Zero-Copyleft Garantie (100% permissiver Open-Source Stack: MIT, PSF-2.0)
    - 0 Pflichtabhängigkeiten (Python-Standardbibliothek Kernlaufzeit: dependencies = [])
    - Gesetzlicher Haftungsausschluss (§ 521 BGB Gefälligkeitsrecht)
-   - 48-Stunden-Reaktionsziel nach bestem Bemühen (private Schwachstellenmeldung über GitHub)
+   - 48-Stunden-Reaktionsziel nach bestem Bemühen (siehe SECURITY.md)
 ========================================================================================================================
 ```
 
@@ -831,7 +831,8 @@ This project is an unpaid open-source donation. Liability is limited to intent a
 
 ### Sicherheitsmeldungen & SLA
 
-- Sicherheitsrelevante Schwachstellen können vertraulich über [GitHub Security Advisories](https://github.com/open201miles/ticket-master/security/advisories/new) oder direkt an den Maintainer gemeldet werden.
+- Sicherheitsrelevante Schwachstellen laufen über die [private Schwachstellenmeldung von GitHub](https://github.com/open201miles/ticket-master/security/advisories/new). Sie ist für dieses Repository derzeit nicht aktiviert; bis dahin eine [detailfreie Kontaktanfrage](https://github.com/open201miles/ticket-master/issues/new?title=Security%20contact%20request) eröffnen, ein Maintainer vereinbart dann einen vertraulichen Kanal. Ein überwachtes Sicherheitspostfach gibt es nicht.
+- Reaktionsziele nach bestem Bemühen, keine vertragliche Zusage:
 - **48 Stunden:** Erste Bestätigung eingegangener Sicherheitsmeldungen.
 - **5 Werktage:** Erste Risikobewertung, Schweregrad-Einstufung und Triage.
 - Details: [`SECURITY.md`](SECURITY.md).

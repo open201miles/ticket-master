@@ -6,7 +6,8 @@ All notable changes to ticket-master are documented here.
 
 ### Security reporting channel
 
-- `README.md`, `README_de.md` and `THIRD_PARTY_LICENSES.txt` advertised `security@ellmos.ai` and `security@open-bricks.org`, which are not deliverable. They now point to GitHub private vulnerability reporting and describe the 48-hour response as a best-effort target, matching `SECURITY.md`. `tests/test_metadata.py` forbids the dead addresses.
+- `README.md`, `README_de.md` and `THIRD_PARTY_LICENSES.txt` advertised `security@ellmos.ai` and `security@open-bricks.org`, which are not deliverable. They now point to `SECURITY.md`: GitHub private vulnerability reporting and, because it is not enabled for this repository, a detail-free "Security contact request" issue as fallback (no vulnerability details; a maintainer arranges a private channel). `SECURITY.md` replaces its maintainer-profile fallback with that request. There is no monitored security mailbox. The 48-hour / 5-business-day times are best-effort maintainer targets, not a contractual SLA. `tests/test_metadata.py` forbids the dead addresses and requires the fallback.
+
 ### Preserve file claim results when fallback logging fails (T-20261201-169184935)
 
 - An access error or a transient queue refusal while writing the fallback note could
