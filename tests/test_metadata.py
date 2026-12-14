@@ -103,8 +103,8 @@ def test_pyproject_pep621_metadata():
         "MIT License\n"
     )
 
-    assert 'Homepage = "https://github.com/ellmos-ai/ticket-master"' in content
-    assert 'Repository = "https://github.com/ellmos-ai/ticket-master.git"' in content
+    assert 'Homepage = "https://github.com/open201miles/ticket-master"' in content
+    assert 'Repository = "https://github.com/open201miles/ticket-master.git"' in content
     config = json.loads(
         (REPO_ROOT / "config" / "ticket-master.config.example.json").read_text(
             encoding="utf-8"
@@ -121,7 +121,7 @@ def test_llms_txt_integrity():
 
     assert f"Last-checked: {LAST_CHECKED}" in content
     assert f"`{EXPECTED_TEST_COUNT} passed`" in content
-    assert "https://github.com/ellmos-ai/ticket-master" in content
+    assert "https://github.com/open201miles/ticket-master" in content
     assert "prompts/TICKET-MASTER.en.md" in content or "prompts_dir/TICKET-MASTER.en.md" in content
     assert "config/ticket-master.config.example.json" in content
     assert "bin/ticket_master.py" in content
@@ -173,12 +173,39 @@ def test_gitignore_secret_and_credential_patterns():
         ".npmrc",
         ".pypirc",
         "tickets/.ticket-master-queue",
-        "*-WORKSTATION-LG.*",
-        "*-ASUS-GEI.*",
         "*.sync-conflict-*",
         "*.conflict",
     ]:
         assert pattern in content, f"Pattern '{pattern}' missing in .gitignore"
+    _assert_host_conflict_patterns(content)
+
+
+def _assert_host_conflict_patterns(content: str, minimum: int = 3) -> None:
+    """Host-suffixed sync-conflict guards must exist without naming real hosts in tests."""
+    section = content.split("# Multi-Host Sync", 1)
+    assert len(section) == 2, "Multi-Host Sync section missing in .gitignore"
+    body = section[1].split("\n\n", 1)[0]
+    hosts = {
+        m.group(1)
+        for m in re.finditer(r"^\*-([A-Za-z][A-Za-z0-9 -]*)\.\*$", body, re.MULTILINE)
+    }
+    assert len(hosts) >= minimum, f"expected >= {minimum} host-suffix patterns, got {sorted(hosts)}"
+    for host in hosts:
+        assert f"*-{host}*" in body, f"wildcard variant for host pattern '{host}' missing"
+
+
+def test_gitignore_host_suffix_patterns_form_exact_pairs():
+    """Keep host suffix checks independent of a particular machine name."""
+    content = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
+    patterns = set(content.splitlines())
+    extension_patterns = {
+        pattern for pattern in patterns if re.fullmatch(r"\*-[A-Za-z][A-Za-z0-9 -]*\.\*", pattern)
+    }
+
+    assert len(extension_patterns) >= 3, "Expected at least three host suffixes"
+    assert all(pattern.removesuffix(".*") + "*" in patterns for pattern in extension_patterns), (
+        "Each host suffix with a dotted pattern must also have an exact wildcard pattern"
+    )
 
 
 def test_security_policy_bilingual_sla_and_version():
@@ -461,7 +488,7 @@ def test_pep621_20_keywords_saturation():
     for kw in expected_keywords:
         assert f'"{kw}"' in pyproject_text, f"Keyword '{kw}' missing in pyproject.toml"
 
-    assert 'Notice = "https://github.com/ellmos-ai/ticket-master/blob/main/NOTICE"' in pyproject_text
+    assert 'Notice = "https://github.com/open201miles/ticket-master/blob/main/NOTICE"' in pyproject_text
 
 
 def test_third_party_licenses_audit_recency_and_notice_cross_reference():
@@ -661,7 +688,7 @@ def test_contributing_guidelines_bilingual():
 def test_pyproject_contributing_url_and_norecursedirs():
     """Verify pyproject.toml defines Contributing URL and hardened norecursedirs."""
     pyproject_text = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'Contributing = "https://github.com/ellmos-ai/ticket-master/blob/main/CONTRIBUTING.md"' in pyproject_text
+    assert 'Contributing = "https://github.com/open201miles/ticket-master/blob/main/CONTRIBUTING.md"' in pyproject_text
     assert '".turbo"' in pyproject_text
     assert '".nyc_output"' in pyproject_text
     assert '".tox"' in pyproject_text
@@ -688,12 +715,11 @@ def test_labels_yml_includes_dependabot_labels():
 
 
 def test_extended_lock_defense_in_gitignore():
-    """Verify .gitignore includes explicit IDEAPAD-GEI, ehthumbs, and specialized lock patterns."""
+    """Verify .gitignore includes host-suffix guards, ehthumbs, and specialized lock patterns."""
     gitignore_path = REPO_ROOT / ".gitignore"
     assert gitignore_path.is_file()
     content = gitignore_path.read_text(encoding="utf-8")
     for pattern in [
-        "*-IDEAPAD-GEI*",
         "ehthumbs.db",
         "TASKPLAN_*.md",
         "LOCK.dev.*",
@@ -701,6 +727,7 @@ def test_extended_lock_defense_in_gitignore():
         "LOCK.bugsearch.*",
     ]:
         assert pattern in content, f"Pattern '{pattern}' missing in .gitignore"
+    _assert_host_conflict_patterns(content)
 
 
 def test_third_party_licenses_audit_recency_2026_10_09():

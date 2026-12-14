@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ellmos:ticket:handoff:v1",
+  "title": "Ticket-Master Structured Claim Handoff v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "previous_holder",
+    "reason",
+    "worktree",
+    "branch",
+    "last_note",
+    "recovered_at_utc"
+  ],
+  "properties": {
+    "schema": {
+      "const": "ellmos.ticket.handoff.v1"
+    },
+    "previous_holder": {
+      "type": "string",
+      "minLength": 1
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "worktree": {
+      "type": ["string", "null"],
+      "minLength": 1
+    },
+    "branch": {
+      "type": ["string", "null"],
+      "minLength": 1
+    },
+    "last_note": {
+      "type": ["string", "null"],
+      "minLength": 1
+    },
+    "recovered_at_utc": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}
