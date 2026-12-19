@@ -420,6 +420,83 @@ def test_claim_current_host_refuses_takeover_when_actively_delegated_or_lease_co
     assert active_ticket.read_bytes() == before
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("mtime", [0, 1796716800, 1796717100], ids=["unknown", "fresh", "future"])
+def test_legacy_recovery_refuses_unproven_age_before_lease(tmp_path, monkeypatch, dry_run, mtime):
+    monkeypatch.setattr(ticket_mover.socket, "gethostname", lambda: "HOST-B")
+    _make_self_slot(tmp_path, slot="workstation", host="HOST-B")
+    ticket = _make_legacy_ticket(tmp_path, include_delegation=False)
+    os.utime(ticket, (mtime, mtime))
+    before = ticket.read_bytes()
+    monkeypatch.setattr(ticket_mover, "_lease_take", lambda *_: pytest.fail("fresh claim reached the lease"))
+    with pytest.raises(ticket_mover.HostIdentityError, match="fresh|unverified"):
+        ticket_mover.claim_current_host(ticket, claim_host="HOST-B", sync_root=tmp_path,
+                                       recover_expired=True, now="2026-12-08T08:00:00Z", dry_run=dry_run)
+    assert ticket.read_bytes() == before
+    assert not ticket.with_name(ticket.name.replace("HOST-A", "HOST-B")).exists()
+
+
+@pytest.mark.parametrize("modify_bytes", [False, True])
+def test_legacy_recovery_refuses_source_changes_during_lease(tmp_path, monkeypatch, modify_bytes):
+    monkeypatch.setattr(ticket_mover.socket, "gethostname", lambda: "HOST-B")
+    _make_self_slot(tmp_path, slot="workstation", host="HOST-B")
+    ticket = _make_legacy_ticket(tmp_path, include_delegation=False)
+    stale = datetime(2026, 12, 8, 0, tzinfo=timezone.utc).timestamp()
+    fresh = datetime(2026, 12, 8, 8, tzinfo=timezone.utc).timestamp()
+    os.utime(ticket, (stale, stale))
+    current = ticket.read_bytes()
+    if modify_bytes:
+        current += b"Resume was recorded while checking the lease.\n"
+    released = []
+
+    def renew_during_lease(source, *_):
+        if modify_bytes:
+            source.write_bytes(current)
+        os.utime(source, (fresh, fresh))
+        return True, None
+
+    monkeypatch.setattr(ticket_mover, "_lease_take", renew_during_lease)
+    monkeypatch.setattr(ticket_mover, "_lease_warn", lambda *args, **kwargs: released.append((args, kwargs)))
+    with pytest.raises(ticket_mover.HostIdentityError, match="changed"):
+        ticket_mover.claim_current_host(ticket, claim_host="HOST-B", sync_root=tmp_path,
+                                       recover_expired=True, now="2026-12-08T08:00:00Z")
+    assert released == [((ticket.name, "return"), {"reason_code": "ticket_claim_rollback"})]
+    assert ticket.read_bytes() == current
+    assert ticket.stat().st_mtime == fresh
+    assert not ticket.with_name(ticket.name.replace("HOST-A", "HOST-B")).exists()
+
+
+def test_legacy_recovery_checks_original_after_exclusive_target_write(tmp_path, monkeypatch):
+    monkeypatch.setattr(ticket_mover.socket, "gethostname", lambda: "HOST-B")
+    _make_self_slot(tmp_path, slot="workstation", host="HOST-B")
+    source = _make_legacy_ticket(tmp_path, include_delegation=False)
+    target = source.with_name(source.name.replace("HOST-A", "HOST-B"))
+    stale = datetime(2026, 12, 8, 0, tzinfo=timezone.utc).timestamp()
+    fresh = datetime(2026, 12, 8, 8, tzinfo=timezone.utc).timestamp()
+    os.utime(source, (stale, stale))
+    original = source.read_bytes()
+    read_bytes = Path.read_bytes
+    renewed = []
+
+    def renew_on_target_verification(path):
+        data = read_bytes(path)
+        if path == target:
+            assert read_bytes(source) == original
+            os.utime(source, (fresh, fresh))
+            renewed.append(True)
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", renew_on_target_verification)
+    monkeypatch.setattr(ticket_mover, "_lease_take", lambda *_: (False, None))
+    with pytest.raises(ticket_mover.HostIdentityError, match="changed"):
+        ticket_mover.claim_current_host(source, claim_host="HOST-B", sync_root=tmp_path,
+                                       recover_expired=True, now="2026-12-08T08:00:00Z")
+    assert renewed == [True]
+    assert source.read_bytes() == original
+    assert source.stat().st_mtime == fresh
+    assert not target.exists()
+
+
 def test_claim_contract_current_host_recover_expired_and_cli_json(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(ticket_mover.socket, "gethostname", lambda: "HOST-B")
     _make_self_slot(tmp_path, slot="workstation", host="HOST-B")
@@ -484,6 +561,8 @@ def test_cli_claim_current_host_recover_expired_json(tmp_path, monkeypatch, caps
     monkeypatch.setattr(ticket_mover.socket, "gethostname", lambda: "HOST-B")
     _make_self_slot(tmp_path, slot="workstation", host="HOST-B")
     stale_ticket = _make_legacy_ticket(tmp_path, include_delegation=False)
+    stale_epoch = stale_ticket.stat().st_mtime - (ticket_mover.DELEGATION_STALE_AFTER_HOURS + 1) * 3600
+    os.utime(stale_ticket, (stale_epoch, stale_epoch))
 
     code = ticket_mover._cli([
         "--claim-current-host", str(stale_ticket),

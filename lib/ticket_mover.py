@@ -28,12 +28,14 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import re
 import socket
 import stat
 import sys
 import time
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -57,7 +59,6 @@ try:  # package import
         ROUTING_SCHEMA,
         RoutingContractError,
         StaleContentError,
-        _atomic_write_bytes,
         _handoff_log_line,
         _utc,
         build_handoff,
@@ -109,7 +110,6 @@ except ImportError:  # direct import from lib on sys.path
         ROUTING_SCHEMA,
         RoutingContractError,
         StaleContentError,
-        _atomic_write_bytes,
         _handoff_log_line,
         _utc,
         build_handoff,
@@ -626,25 +626,83 @@ def _legacy_previous_holder(text: str, existing_host: str) -> str:
     return existing_host
 
 
-def _rewrite_legacy_handoff_and_move(
-    source: Path,
+@dataclass(frozen=True)
+class _LegacyClaimSource:
+    identity: os.stat_result
+    data: bytes
+
+
+@dataclass(frozen=True)
+class _LegacyClaimHandoff:
+    source: _LegacyClaimSource
+    output: bytes
+
+
+def _same_claim_source(first: os.stat_result, other: os.stat_result) -> bool:
+    return bool(first.st_ino and stat.S_ISREG(other.st_mode) and os.path.samestat(first, other)
+                and first.st_nlink == other.st_nlink == 1 and first.st_size == other.st_size
+                and first.st_mtime_ns == other.st_mtime_ns)
+
+
+def _read_legacy_claim_source(source: Path) -> _LegacyClaimSource:
+    try:
+        before = source.lstat()
+        if not _same_claim_source(before, before):
+            raise HostIdentityError("legacy claim source identity is unverified")
+        with source.open("rb") as stream:
+            if not _same_claim_source(before, os.fstat(stream.fileno())):
+                raise HostIdentityError("legacy claim source changed while reading")
+            data = stream.read()
+        # Windows can report different creation times for fstat and lstat.
+        # Compare change/creation metadata using the same path API at both ends.
+        after = source.lstat()
+        if (len(data) != before.st_size or not _same_claim_source(before, after)
+                or before.st_ctime_ns != after.st_ctime_ns):
+            raise HostIdentityError("legacy claim source changed while reading")
+    except OSError as exc:
+        raise HostIdentityError("legacy claim source freshness is unverified") from exc
+    return _LegacyClaimSource(before, data)
+
+
+def _require_same_legacy_source(source: Path, expected: _LegacyClaimSource) -> None:
+    actual = _read_legacy_claim_source(source)
+    if (not _same_claim_source(expected.identity, actual.identity)
+            or expected.identity.st_ctime_ns != actual.identity.st_ctime_ns or actual.data != expected.data):
+        raise HostIdentityError("legacy claim source changed since its age was verified")
+
+
+def _prepare_legacy_handoff(
+    source: _LegacyClaimSource,
     *,
     host: str,
-    claimed_name: str,
     existing_host: str,
     reason: str,
     worktree: str | None,
     branch: str | None,
-    now: datetime | str | None,
-) -> Path:
-    """Persist structured HANDOFF + VERLAUF note on a legacy stale claim and rename it."""
-    planned = move_ticket(source, source.parent, new_name=claimed_name, dry_run=True)
-    raw_bytes = source.read_bytes()
+    now: datetime,
+    stale_after_hours: float,
+) -> _LegacyClaimHandoff:
+    """Prove expiration from a stable file image before preparing the handoff."""
+    mtime = source.identity.st_mtime
+    age_hours = (now.timestamp() - mtime) / 3600.0
+    if not (type(stale_after_hours) in (int, float) and math.isfinite(stale_after_hours) and stale_after_hours > 0
+            and math.isfinite(age_hours) and mtime > 0 and age_hours >= 0):
+        raise HostIdentityError("legacy claim source freshness is unverified")
+    raw_bytes = source.data
     has_crlf = b"\r\n" in raw_bytes
     eol = "\r\n" if has_crlf else "\n"
     has_bom = raw_bytes.startswith(b"\xef\xbb\xbf")
-    decoded_text = raw_bytes.decode("utf-8-sig" if has_bom else "utf-8")
+    try:
+        decoded_text = raw_bytes.decode("utf-8-sig" if has_bom else "utf-8")
+    except UnicodeError as exc:
+        raise HostIdentityError("legacy claim source content is unverified") from exc
     normalized_text = decoded_text.replace("\r\n", "\n")
+    if age_hours < stale_after_hours:
+        if DELEGATION_MARKER_RE.search(normalized_text):
+            raise HostIdentityError(f"ticket is actively delegated on {existing_host!r}; refusing expired-claim takeover")
+        raise HostIdentityError(f"legacy claim on {existing_host!r} is still fresh; refusing expired-claim takeover")
+    if parse_fields(normalized_text).get("ROUTING_SCHEMA") == str(ROUTING_SCHEMA):
+        raise HostIdentityError("routing-v2 tickets must use claim_contract()")
 
     previous_holder = _legacy_previous_holder(normalized_text, existing_host)
     handoff = build_handoff(
@@ -671,14 +729,7 @@ def _rewrite_legacy_handoff_and_move(
 
     final_text = updated_text.replace("\n", eol)
     written_bytes = (b"\xef\xbb\xbf" if has_bom else b"") + final_text.encode("utf-8")
-    _atomic_write_bytes(source, written_bytes)
-    try:
-        return move_ticket(source, source.parent, new_name=claimed_name)
-    except BaseException:
-        if (source.is_file() and source.read_bytes() == written_bytes
-                and not (planned.is_file() and planned.read_bytes() == written_bytes)):
-            _atomic_write_bytes(source, raw_bytes)
-        raise
+    return _LegacyClaimHandoff(source, written_bytes)
 
 
 def claim_current_host(ticket: Path | str, *, claim_host: str, sync_root: Path | str,
@@ -720,30 +771,21 @@ def claim_current_host(ticket: Path | str, *, claim_host: str, sync_root: Path |
             raise HostIdentityError(
                 f"ticket is already claimed by {existing!r}; verified live host is {host!r}"
             )
-        check_now = _utc(now).timestamp() if now is not None else None
-        if is_actively_delegated(source, now=check_now, stale_after_hours=stale_after_hours):
-            raise HostIdentityError(
-                f"ticket is actively delegated on {existing!r}; refusing expired-claim takeover"
-            )
         takeover_reason = (reason or "lease_expired").strip()
         if not takeover_reason:
             raise RoutingContractError("handoff reason must be non-empty")
+        handoff = _prepare_legacy_handoff(
+            _read_legacy_claim_source(source), host=host, existing_host=existing,
+            reason=takeover_reason, worktree=worktree, branch=branch, now=_utc(now),
+            stale_after_hours=stale_after_hours,
+        )
+        # Preflight the exact image before acquiring a lease.
+        planned = move_ticket(source, source.parent, new_name=claimed_name, dry_run=True, _handoff=handoff)
         if dry_run:
-            return move_ticket(source, source.parent, new_name=claimed_name, dry_run=True)
-        # Preflight move before acquiring a lease or mutating the ticket.
-        move_ticket(source, source.parent, new_name=claimed_name, dry_run=True)
+            return planned
         leased, fallback_reason = _lease_take(source, host, dry_run)
         try:
-            claimed = _rewrite_legacy_handoff_and_move(
-                source,
-                host=host,
-                claimed_name=claimed_name,
-                existing_host=existing,
-                reason=takeover_reason,
-                worktree=worktree,
-                branch=branch,
-                now=now,
-            )
+            claimed = move_ticket(source, source.parent, new_name=claimed_name, _handoff=handoff)
         except BaseException:
             if leased:
                 _lease_warn(source.name, "return", reason_code="ticket_claim_rollback")
@@ -1093,7 +1135,8 @@ def move_ticket(source: Path | str, dest_dir: Path | str,
                 dry_run: bool = False,
                 expected_hash: str | None = None,
                 acknowledged_decisions: list[str] | None = None,
-                decisions_index: Path | str | None = None) -> Path:
+                decisions_index: Path | str | None = None,
+                _handoff: _LegacyClaimHandoff | None = None) -> Path:
     """Move a ticket file into dest_dir, by default under its current filename.
 
     Fails closed: if dest_dir already contains a file with that name, nothing
@@ -1245,7 +1288,11 @@ def move_ticket(source: Path | str, dest_dir: Path | str,
         source.write_text(
             update_fields(source.read_text(encoding="utf-8"), {}, log=readback_line),
             encoding="utf-8")
-    data = source.read_bytes()
+    if _handoff is None:
+        data = source.read_bytes()
+    else:
+        _require_same_legacy_source(source, _handoff.source)
+        data = _handoff.source.data
     if dry_run:
         return target
     # STATUS follows the folder in the SAME atomic step (T-20261129-829897821):
@@ -1263,6 +1310,9 @@ def move_ticket(source: Path | str, dest_dir: Path | str,
         if stripped != out:
             out = stripped
             delegation_stripped = True
+    if _handoff is not None:
+        # Publish the prepared record only at the exclusive destination.
+        out = _handoff.output
 
     dest_dir.mkdir(parents=True, exist_ok=True)
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
@@ -1283,7 +1333,7 @@ def move_ticket(source: Path | str, dest_dir: Path | str,
             os.fsync(fh.fileno())
         if target.read_bytes() != out:
             raise RuntimeError(f"post-write verification failed for {target}")
-        if source.read_bytes() != data:
+        if _handoff is None and source.read_bytes() != data:
             raise RuntimeError(
                 f"source changed during move, aborting without deleting it: {source}"
             )
@@ -1294,6 +1344,8 @@ def move_ticket(source: Path | str, dest_dir: Path | str,
             _assert_unique_id_for_queued_move(
                 source, dest_dir.parent, allowed=(target,)
             )
+        if _handoff is not None:
+            _require_same_legacy_source(source, _handoff.source)
         written_ok = True
     finally:
         if not written_ok:
@@ -1309,7 +1361,9 @@ def move_ticket(source: Path | str, dest_dir: Path | str,
         # Target is complete and verified, the source stays: nothing is lost,
         # but there are now two copies of one ID, and with a pulled-forward
         # STATUS they differ, which status_drift cannot see.
-        if status_pulled and delegation_stripped:
+        if _handoff is not None:
+            differ = " The target carries the prepared handoff record."
+        elif status_pulled and delegation_stripped:
             differ = " The copies differ in STATUS (pulled forward) and the cleared DELEGIERT_AN marker."
         elif status_pulled:
             differ = " The copies differ only in STATUS (target: pulled forward)."
