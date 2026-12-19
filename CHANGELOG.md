@@ -4,6 +4,12 @@ All notable changes to ticket-master are documented here.
 
 ## [Unreleased]
 
+### Legacy claim takeover requires a proven expiry (T-20261208-189997420, T-20261211-747954573)
+
+- `claim_current_host(..., recover_expired=True)` only checked a delegation marker. A fresh foreign legacy claim without
+  that marker could reach the lease step and be taken over. The takeover now proves the age from a stable image of the
+  file before any lease call and aborts when the file changes afterwards. This is no atomic guarantee across OneDrive hosts.
+
 ### Security reporting channel
 
 - `README.md`, `README_de.md` and `THIRD_PARTY_LICENSES.txt` advertised `security@ellmos.ai` and `security@open-bricks.org`, which are not deliverable. They now point to `SECURITY.md`: GitHub private vulnerability reporting and, because it is not enabled for this repository, a detail-free "Security contact request" issue as fallback (no vulnerability details; a maintainer arranges a private channel). `SECURITY.md` replaces its maintainer-profile fallback with that request. There is no monitored security mailbox. The 48-hour / 5-business-day times are best-effort maintainer targets, not a contractual SLA. `tests/test_metadata.py` forbids the dead addresses and requires the fallback.
