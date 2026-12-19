@@ -20,12 +20,13 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from . import auditor_bridge, config_paths, session_boot, session_profile
+    from . import auditor_bridge, config_paths, session_boot, session_profile, ticket_writer
 except ImportError:
     import auditor_bridge
     import config_paths
     import session_boot
     import session_profile
+    import ticket_writer
 
 
 ADMISSION_SCHEMA = "ticket-master.companion-admission.v1"
@@ -464,10 +465,14 @@ def _children_scan(dispatch_name: str, work_dir: Any, cwd: Any, since: float,
 
 def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
     temp = path.with_suffix(f".{os.getpid()}.tmp")
-    with temp.open("w", encoding="utf-8") as handle:
-        json.dump(data, handle, ensure_ascii=False)
-        handle.write("\n")
-    os.replace(temp, path)
+    try:
+        with temp.open("w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False)
+            handle.write("\n")
+        os.replace(temp, path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
 
 
 def _update_attempt(path: Path, **fields: Any) -> None:
@@ -852,9 +857,8 @@ def dispatch_companion(session_id: str, admission_file: str | Path, *,
                   "expected_work_dir": str(work_dir), "expected_cwd": str(launch_cwd),
                   "created_at": datetime.now(timezone.utc).isoformat(), "status": "invoked-unknown",
                   "elevated": _is_elevated()}
-        with attempt.open("x", encoding="utf-8") as handle:
-            json.dump(record, handle, ensure_ascii=False)
-            handle.write("\n")
+        # A cut-off record would make every later dispatch fail on "prior companion attempt is invalid".
+        ticket_writer.write_new_file(attempt, json.dumps(record, ensure_ascii=False) + "\n")
         try:
             result = launcher.start(
                 claim["dispatch_name"], provider=provider, model=model,

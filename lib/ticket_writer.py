@@ -185,6 +185,29 @@ def _has_legacy_contract(base: Path) -> bool:
     )
 
 
+def write_new_file(path: Path, text: str, *, newline: str | None = None) -> None:
+    """Create `path` exclusively ("x") and write `text`; never overwrites. FileExistsError propagates untouched.
+
+    A write that breaks after the create (disk full, I/O error) would leave an empty or cut-off file: as a
+    ticket it is junk in INBOX, as a claim/attempt record it blocks every later dispatch. The file is removed
+    again -- but only if its content is a prefix of `text`; anything else is not provably ours and stays.
+    """
+    handle = path.open("x", encoding="utf-8", newline=newline)
+    try:
+        with handle:
+            handle.write(text)
+    except BaseException:
+        try:
+            data = path.read_bytes().replace(b"\r\n", b"\n")
+            if data.endswith(b"\r"):  # cut between CR and LF of a Windows newline
+                data = data[:-1]
+            if text.encode("utf-8", "replace").replace(b"\r\n", b"\n").startswith(data):
+                path.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def init_queue(tickets_dir: Path | str) -> Path:
     """Create (or confirm) a verified ticket-queue root. The only way the queue marker comes into being.
 
@@ -212,8 +235,7 @@ def init_queue(tickets_dir: Path | str) -> Path:
         f"root: {base}",
     ]) + "\n"
     try:
-        with open(marker, "x", encoding="utf-8") as handle:  # exclusive: never overwrite
-            handle.write(content)
+        write_new_file(marker, content)  # exclusive: never overwrite
     except FileExistsError:
         if not _marker_is_valid(marker):
             raise ValueError(f"{marker} appeared concurrently and is not a valid queue marker.") from None
@@ -677,8 +699,7 @@ def create(title: str, body: str, project: str | None = None, priority: str = "m
             # Ticket. Letzte Sicherung, falls ein paralleler Erzeuger auf
             # DIESEM Host in derselben Millisekunde dieselbe Zahl zieht --
             # dann wird neu gewuerfelt statt ueberschrieben.
-            with target.open("x", encoding="utf-8") as fh:
-                fh.write(content)
+            write_new_file(target, content)
         except FileExistsError:
             used.add(number)
             continue
@@ -975,8 +996,7 @@ def create_routed_ticket(
             log=f"{date_iso}  Routing schema v2 contract created through ticket_writer.",
         )
         try:
-            with target_path.open("x", encoding="utf-8", newline="\n") as handle:
-                handle.write(content)
+            write_new_file(target_path, content, newline="\n")
         except FileExistsError:
             used.add(number)
             continue

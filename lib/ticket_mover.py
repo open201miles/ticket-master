@@ -61,6 +61,7 @@ try:  # package import
         StaleContentError,
         _handoff_log_line,
         _utc,
+        atomic_write_text,
         build_handoff,
         claim_contract,
         complete_contract,
@@ -112,6 +113,7 @@ except ImportError:  # direct import from lib on sys.path
         StaleContentError,
         _handoff_log_line,
         _utc,
+        atomic_write_text,
         build_handoff,
         claim_contract,
         complete_contract,
@@ -1285,9 +1287,8 @@ def move_ticket(source: Path | str, dest_dir: Path | str,
         # the ticket in the same atomic move instead of needing a second write
         # at the destination -- which would also break move_ticket's own
         # "source unchanged since the copy" readback guard.
-        source.write_text(
-            update_fields(source.read_text(encoding="utf-8"), {}, log=readback_line),
-            encoding="utf-8")
+        atomic_write_text(
+            source, update_fields(source.read_text(encoding="utf-8"), {}, log=readback_line))
     if _handoff is None:
         data = source.read_bytes()
     else:
@@ -1516,7 +1517,7 @@ def mark_delegated(ticket: Path | str, agent: str, *,
         text = text.rstrip("\n") + f"\n{marker}\n"
     if provenance.stamp not in text:
         text = text.rstrip("\n") + f"\n{provenance.stamp}\n"
-    ticket.write_text(text, encoding="utf-8")
+    atomic_write_text(ticket, text)
 
 
 def release_refusal_hint(reason: str) -> str | None:
