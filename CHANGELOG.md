@@ -4,6 +4,12 @@ All notable changes to ticket-master are documented here.
 
 ## [Unreleased]
 
+### Write paths: fault-injection tests and cut-off files after a failed create (T-20261208-625953701)
+
+- New `tests/test_fault_injection_writes.py` breaks the write of ticket_note, routing_contract (atomic rewrite, exclusive rewrite-move), `move_ticket`, `ticket_writer.create` and the queue marker, the BACH lease state cache, the bundles registry, the message ledgers and the companion claim/ack/dispatch attempt with `ENOSPC`, `EIO` (fsync) and `PermissionError` (replace). Each case checks that the old content is byte-identical, the call fails, no temporary file is left and no cut-off new file stays behind.
+- Real defect, fixed in one place: an exclusive create (`"x"`) followed by a failing write left an empty or cut-off file. In `INBOX/` that is a junk ticket; as a companion claim (`<session>.json`) or dispatch attempt (`*.dispatch-attempt`) it made every later claim and dispatch fail with "companion ledger unreadable" / "prior companion attempt is invalid"; as a queue marker it made `init_queue` refuse the folder. `ticket_writer.write_new_file` removes the file again, but only if its content is a prefix of the text it was writing (anything else is not provably ours and stays). Used by `create`, the routed create, `init_queue`, `companion_claim`, `companion_ack` and the dispatch attempt.
+- `companion_ack` and `companion_dispatch._write_json_atomic` left their `.<pid>.tmp` file when the write or the replace failed (for `companion_ack` the leftover made the next ack of that pid fail on the exclusive create). Both remove it now.
+
 ### Legacy claim takeover requires a proven expiry (T-20261208-189997420, T-20261211-747954573)
 
 - `claim_current_host(..., recover_expired=True)` only checked a delegation marker. A fresh foreign legacy claim without

@@ -585,9 +585,7 @@ def companion_claim(session_id: str, *, config: dict[str, Any] | None = None) ->
              "model_tier": "low-or-medium", "claim_id": claim_id,
              "dispatch_name": _dispatch_name(session_id, claim_id), "acceptance": None}
     try:
-        with own.open("x", encoding="utf-8") as handle:
-            json.dump(claim, handle, ensure_ascii=False)
-            handle.write("\n")
+        ticket_writer.write_new_file(own, json.dumps(claim, ensure_ascii=False) + "\n")
     except FileExistsError:
         existing = json.loads(own.read_text(encoding="utf-8"))
         if isinstance(existing, dict) and existing.get("status") == "accepted":
@@ -619,10 +617,12 @@ def companion_ack(session_id: str, receipt: str, *, config: dict[str, Any] | Non
     item.update(status="accepted", acceptance=receipt, acceptance_evidence=evidence,
                 accepted_at=datetime.now(timezone.utc).isoformat())
     temp = own.with_suffix(f".{os.getpid()}.tmp")
-    with temp.open("x", encoding="utf-8") as handle:
-        json.dump(item, handle, ensure_ascii=False)
-        handle.write("\n")
-    os.replace(temp, own)
+    ticket_writer.write_new_file(temp, json.dumps(item, ensure_ascii=False) + "\n")
+    try:
+        os.replace(temp, own)
+    except BaseException:
+        temp.unlink(missing_ok=True)  # a leftover would make every later ack by this pid fail on "x"
+        raise
     return item
 
 
