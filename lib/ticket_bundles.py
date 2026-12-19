@@ -23,8 +23,10 @@ from pathlib import Path
 from typing import Any
 
 try:
+    from .routing_contract import atomic_write_text
     from .ticket_writer import ID_DIGITS, draw_id, require_ticket_in_verified_queue
 except ImportError:
+    from routing_contract import atomic_write_text
     from ticket_writer import ID_DIGITS, draw_id, require_ticket_in_verified_queue
 
 
@@ -516,4 +518,4 @@ def _write_ticket_bundle_pointer(
         text = re.sub(r"^BUNDLE_ID:.*$", pointer_line, text, count=1, flags=re.MULTILINE)
     else:
         text = text.rstrip("\r\n") + "\n" + pointer_line + "\n"
-    ticket_path.write_text(text, encoding="utf-8")
+    atomic_write_text(ticket_path, text)

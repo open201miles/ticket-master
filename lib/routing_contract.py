@@ -931,6 +931,12 @@ def _atomic_rewrite(path: Path, text: str) -> None:
     _atomic_write_bytes(path, text.encode("utf-8"))
 
 
+def atomic_write_text(path: Path, text: str) -> None:
+    """`Path.write_text(text, encoding="utf-8")` as an atomic replace: the same bytes on disk (platform newline
+    translation included), but a write that breaks half way no longer truncates the file."""
+    _atomic_write_bytes(Path(path), text.replace("\n", os.linesep).encode("utf-8"))
+
+
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
     _require_verified_queue(path)
     fd, raw_tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)

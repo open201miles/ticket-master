@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import builtins
 import errno
+import hashlib
 import os
 import sys
 from contextlib import contextmanager
@@ -272,3 +273,69 @@ def test_dispatch_attempt_update_failure_keeps_record_and_leaves_no_temp(tmp_pat
         dispatch._update_attempt(attempt, status="accepted")
     assert attempt.read_bytes() == before
     assert _tmp_files(tmp_path) == []
+
+
+# --- ticket rewritten in place with write_text: the bytes must stay as they were, but atomically -----
+
+def _call_bundle_pointer(ticket):
+    ticket_bundles._write_ticket_bundle_pointer(
+        ticket, bundle_id="B-20261208-123456789", peer_ids=["T-20261208-111111111"],
+        expected_sha256=hashlib.sha256(ticket.read_bytes()).hexdigest())
+    return ticket
+
+
+def _call_mark_delegated(ticket):
+    ticket_mover.mark_delegated(ticket, "codex", session="s-fault")
+    return ticket
+
+
+def _call_readback_move(ticket):
+    """Moving into USER writes the decision-readback line into the SOURCE first (ticket_mover, readback_line)."""
+    return ticket_mover.move_ticket(ticket, ticket.parent.parent / "USER")
+
+
+IN_PLACE_SITES = [_call_bundle_pointer, _call_mark_delegated, _call_readback_move]
+SITE_IDS = ["bundle-pointer", "mark-delegated", "move-readback-line"]
+
+
+def _old_write_text(path, text):
+    Path(path).write_text(text, encoding="utf-8")
+
+
+@pytest.fixture
+def readback_line(monkeypatch):
+    monkeypatch.setattr(ticket_mover, "_decision_readback_gate",
+                        lambda *a, **k: "2026-12-08  readback line for the fault test")
+
+
+@pytest.mark.parametrize("site", IN_PLACE_SITES, ids=SITE_IDS)
+def test_in_place_ticket_rewrite_failure_keeps_ticket(tmp_path, monkeypatch, readback_line, site):
+    queue = _queue(tmp_path)
+    ticket = _ticket(queue)
+    before = ticket.read_bytes()
+    with broken(monkeypatch, "write-enospc", after=10), pytest.raises(OSError):
+        site(ticket)
+    assert ticket.read_bytes() == before
+    assert not (queue / "USER").exists() or list((queue / "USER").iterdir()) == []
+    assert _tmp_files(queue) == []
+
+
+@pytest.mark.parametrize("site", IN_PLACE_SITES, ids=SITE_IDS)
+def test_in_place_ticket_rewrite_writes_the_same_bytes_as_write_text(tmp_path, monkeypatch, readback_line, site):
+    new_dir, old_dir = tmp_path / "new", tmp_path / "old"
+    written_new = site(_ticket(_queue(new_dir))).read_bytes()
+    monkeypatch.setattr(ticket_bundles, "atomic_write_text", _old_write_text)
+    monkeypatch.setattr(ticket_mover, "atomic_write_text", _old_write_text)
+    written_old = site(_ticket(_queue(old_dir))).read_bytes()
+    assert written_new == written_old
+    assert written_new != SAMPLE_TICKET_LF.encode()  # the call really changed the ticket
+
+
+@pytest.mark.parametrize("text", ["a\nb\n", "a\r\nb\r\n", "", "ä\n"])
+def test_atomic_write_text_is_write_text(tmp_path, text):
+    queue = _queue(tmp_path)
+    atomic, plain = queue / "atomic.txt", queue / "plain.txt"
+    atomic.write_bytes(b"old")
+    routing_contract.atomic_write_text(atomic, text)
+    plain.write_text(text, encoding="utf-8")
+    assert atomic.read_bytes() == plain.read_bytes()
