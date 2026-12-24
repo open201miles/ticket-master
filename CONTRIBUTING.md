@@ -22,7 +22,7 @@ Thank you for your interest in contributing to **ticket-master**!
 7. **Auditor Bridge (`INV-AUDITOR-07`)**: Seamless `system-auditor` bridge with fail-closed sparmodus token-budget gating.
 8. **Unprivileged Execution (`INV-UNPRIV-08`)**: Standard user-mode execution (`RunAsInvoker`); zero UAC or root privileges required.
 9. **Zero Dependencies Core (`INV-PORTABLE-09`)**: Pure Python standard library (`dependencies = []`); optional extras cleanly isolated.
-10. **Transparent SLA (`INV-SLA-10`)**: Permissive MIT license, automated multi-OS CI matrix, and committed 48h security SLA.
+10. **Transparent SLA (`INV-SLA-10`)**: Permissive MIT license, automated multi-OS CI matrix, and targeted 48h security SLA.
 
 ### Development Guidelines & Quality Gates
 
@@ -58,7 +58,7 @@ Vielen Dank für Ihr Interesse an einer Mitarbeit an **ticket-master**!
 7. **Auditor-Brücke (`INV-AUDITOR-07`)**: Nahtlose `system-auditor`-Brücke mit fail-closed Sparmodus-Tokenbudget-Prüfung.
 8. **Unprivilegierter Benutzermodus (`INV-UNPRIV-08`)**: Ausführung strikt im unprivilegierten Anwenderbereich (`RunAsInvoker`); keine Administrator- oder Root-Rechte erforderlich.
 9. **Null externe Laufzeitabhängigkeiten (`INV-PORTABLE-09`)**: Reine Python-Standardbibliothek im Kern (`dependencies = []`); optionale Extras sauber isoliert.
-10. **Transparente SLA (`INV-SLA-10`)**: Freie MIT-Lizenz, automatisierte Multi-OS CI-Matrix und verbindliche 48-Stunden-Sicherheits-SLA.
+10. **Transparente SLA (`INV-SLA-10`)**: Freie MIT-Lizenz, automatisierte Multi-OS CI-Matrix und angestrebte 48-Stunden-Sicherheits-SLA.
 
 ### Richtlinien für Entwickler & Qualitäts-Tore
 

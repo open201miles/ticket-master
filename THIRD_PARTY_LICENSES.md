@@ -44,7 +44,7 @@ The software adheres to ten foundational governance and runtime invariants:
 | `INV-AUDITOR-07` | Auditor Bridge | Seamless `system-auditor` bridge with fail-closed sparmodus token-budget gating. |
 | `INV-UNPRIV-08` | Unprivileged Execution | Standard user-mode execution (`RunAsInvoker`); zero UAC or root privileges required. |
 | `INV-PORTABLE-09` | Zero Dependencies | Pure Python standard library (`dependencies = []`); extras cleanly isolated. |
-| `INV-SLA-10` | Transparent SLA | Permissive MIT license, automated multi-OS CI matrix, and committed 48h security SLA. |
+| `INV-SLA-10` | Transparent SLA | Permissive MIT license, automated multi-OS CI matrix, and targeted 48h security SLA. |
 
 ---
 
