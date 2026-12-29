@@ -50,9 +50,6 @@ def test_badge_parity_and_links():
         assert keyword in readme_en, f"Badge keyword '{keyword}' missing in README.md"
         assert keyword in readme_de, f"Badge keyword '{keyword}' missing in README_de.md"
 
-    test_badge = f"pytest-{EXPECTED_TEST_COUNT}%20passed"
-    assert test_badge in readme_en
-    assert test_badge in readme_de
     for contract_token in (
         "ROUTING_SCHEMA", ".to-", ".via-", ".claim-", "SYSTEM_LEDGER",
         "route_intent", "create_routed_ticket", "Clutch", ".SYNC",

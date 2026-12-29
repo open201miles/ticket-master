@@ -18,13 +18,8 @@ multi-provider (Claude Code, Codex, agy/Gemini).
 [![Attribution: NOTICE](https://img.shields.io/badge/Attribution-NOTICE-blue.svg)](NOTICE)
 [![Version](https://img.shields.io/badge/version-1.12.0-blue.svg)](VERSION)
 [![CI](https://github.com/open201miles/ticket-master/actions/workflows/tests.yml/badge.svg)](https://github.com/open201miles/ticket-master/actions/workflows/tests.yml)
-[![Pytest-Status](https://img.shields.io/badge/pytest-808%20passed-brightgreen.svg)](tests/)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue.svg)](pyproject.toml)
-[![Datenschutz](https://img.shields.io/badge/privacy-100%25%20Local--First%20%7C%20Zero--Egress-success.svg)](#sec-05)
 [![Sicherheit](https://img.shields.io/badge/security-RunAsInvoker%20%7C%20Non--Elevation-informational.svg)](SECURITY.md)
-[![Sicherheits-SLA](https://img.shields.io/badge/security%20SLA-48h%20%2F%205d-blue.svg)](SECURITY.md)
-[![Drittanbieter auditiert](https://img.shields.io/badge/third--party-audited%20%7C%200%20Dependencies-success.svg)](THIRD_PARTY_LICENSES.md)
-[![Verifiziert](https://img.shields.io/badge/Verified-2026--10--09-blue.svg)](MARKETING-LOG.txt)
 [![Letzte Prüfung](https://img.shields.io/badge/Last--Checked-2026--10--09-success.svg)](MARKETING-LOG.txt)
 [![Marketing-Log](https://img.shields.io/badge/marketing%20log-active-blueviolet.svg)](MARKETING-LOG.txt)
 [![LLM Bereit](https://img.shields.io/badge/llms.txt-ready-purple.svg)](llms.txt)
@@ -48,7 +43,7 @@ multi-provider (Claude Code, Codex, agy/Gemini).
 1. [Überblick](#1-overview)
 2. [Kernfunktionen](#2-key-capabilities)
 3. [Zielgruppen & Auffindbarkeit](#3-target-personas--discoverability)
-4. [Vergleichsmatrix gegenüber Alternativen](#4-comparative-matrix-vs-alternatives)
+4. [Eigenschaften im Überblick](#4-comparative-matrix-vs-alternatives)
 5. [Governance & Laufzeit-Invarianten](#5-governance--runtime-invariants)
 6. [Architektur & Routing-Ablauf](#6-architecture--routing-flow)
 7. [Rollen & Auditor-Brücke](#7-roles--auditor-bridge)
@@ -117,40 +112,26 @@ Das System folgt einer strikten Local-First-Philosophie: Sämtliche Warteschlang
 | `[PERSONA-03]` | **Solo-Entwickler, Maintainer & CLI-Power-User** | Nahtlose Erfassung von Bug-Meldungen und Feature-Gedanken direkt aus dem Terminal ohne Unterbrechung des aktiven Programmierflusses. | Prompt-gesteuerte formlose Notizaufnahme (`--from-file`), byte-identische Erhaltung des Originaltexts in `ORIGINALTEXT` und saubere Projekt-Taskboard-Ablage. |
 | `[PERSONA-04]` | **Enterprise AI Safety, Governance & Compliance Officers** | Transparente, lokale Ausführungsgrenzen ohne Datenabfluss, lückenlose Ticket-Historie und verbindliche Lizenz- und Sicherheitszusagen. | 100% Offline-Architektur ohne Netzwerk-Egress, unprivilegierter `RunAsInvoker`-Benutzermodus, 0 Laufzeit-Abhängigkeiten und 48-Stunden Sicherheits-SLA. |
 
-### High-Intent Suchbegriffe
-
-Zur schnellen Auffindbarkeit in Entwickler-Verzeichnissen, Paketmanagern und Dokumentationssystemen:
-- `plattformübergreifender Multi-Provider LLM Task-Router für KI-Coding-Agenten`
-- `KI-Agenten Triage-Konsole für Claude Codex und Gemini`
-- `score-basiertes Prompt-gesteuertes Ticket-Routing für autonome Agenten`
-- `cloud-synchronisierte Multi-Host Agenten-Queue mit atomarem Claim-Rename`
-- `lokale Zero-Egress Aufgabenverwaltung und Triage für Software-Projekte`
-- `Companion-Muster Wiederverwendung von Sub-Agenten zur Token-Ersparnis`
-- `formlose Ticketerfassung und automatische Formalisierung per CLI`
-- `reine Python Standardbibliothek Task-Router ohne externe Abhängigkeiten`
-
 ---
 
 <a id="sec-04"></a>
 <a id="4-comparative-matrix-vs-alternatives"></a>
 <a id="4-vergleichsmatrix-gegenueber-alternativen"></a>
 <a id="vergleichsmatrix-gegenueber-alternativen"></a>
-## 4. Vergleichsmatrix gegenüber Alternativen
+## 4. Eigenschaften im Überblick
 
-Die folgende Matrix vergleicht `ticket-master` mit bestehenden Issue-Trackern, Agenten-Plattformen und Task-Queues anhand von 10 technischen Dimensionen, die direkt auf unsere Governance-Invarianten abgestimmt sind:
-
-| Technische Dimension | Governance-Invariante | ticket-master | Traditionelle Issue-Tracker (Jira / Linear / GitHub) | Cloud-KI-Agenten-Plattformen (CrewAI / AutoGPT) | Ad-Hoc Chatbot-Fenster (ChatGPT / Claude Web) | Verteilte Task-Queues (Celery / RabbitMQ) |
-|:---|:---:|:---:|:---:|:---:|:---:|:---:|
-| **1. Offline-First & Zero Egress** | `INV-LOCAL-01` | **100% Lokal (Lokale Platte, 0 Telemetrie)** | Niedrig (Zwingendes SaaS/Cloud-Lock-in) | Niedrig (Zentrale Cloud-Telemetrie) | Niedrig (Proprietäre Cloud-Server) | Hoch (Self-hosted) / Niedrig (Cloud) |
-| **2. Prompt-Driven Agent Native** | `INV-WORKFLOW-02` | **Position-0-Agenten-Betriebsmodus** | Keine (Statische Web-Formulare/APIs) | Teilweise (Intransparente Daemon-Schleifen) | Gering (Manuelles Copy-Paste im Chat) | Keine (Reine Programmier-APIs/Worker) |
-| **3. Score-Basiertes 5D-Routing** | `INV-ROUTING-03` | **Deterministisches 5-Dimensionen-Scoring** | Keine (Manuelle Prioritäts-Labels) | Unvorhersehbar (Ad-Hoc LLM-Routing) | Keine (Nutzer wählt Modell manuell) | Basis (Ganzzahlige Prioritäten/Queues) |
-| **4. Atomare Multi-System-Claims** | `INV-CLAIM-04` | **Atomarer Datei-Rename (`.claim-…`)** | DB-Zeilensperren / SaaS-API | Cloud-DB-Sperren / Redis | Keine (Manueller Einzelnutzer) | Broker-verwaltete Consumer-Locks |
-| **5. Token-sparendes Companion-Muster** | `INV-COMPANION-05` | **Wiederverwendbare Domänen-Begleiter** | Keine | Gering (Voller Kontext pro Task gesendet) | Keine (Manuelle Neuorientierung) | Keine |
-| **6. Formloser Intake & Formalisierung** | `INV-INTAKE-06` | **Byte-erhaltend (`--from-file`)** | Keine (Weist Freitext-Dateien ab) | Gering (Unstrukturierte Prompt-Dumps) | Hoch (Akzeptiert Freitext, kein Schema) | Keine (Erfordert striktes Schema) |
-| **7. Auditor-Brücke & Sparmodus** | `INV-AUDITOR-07` | **Fail-Closed Token-Budget-Gate** | Keine | Keine | Keine | Keine |
-| **8. Unprivilegierte Ausführung** | `INV-UNPRIV-08` | **Strikter RunAsInvoker (Benutzermodus)** | Entfällt (Webanwendung) | Erfordert oft privilegierte Docker-Rechte | Entfällt (Browser) | Erfordert oft Systemdienst-Rechte |
-| **9. 0 Pflicht-Abhängigkeiten** | `INV-PORTABLE-09` | **Reine Python-Standardbibliothek (`[]`)** | Schwere Web-Stacks | Umfangreiche Abhängigkeitsbäume | Entfällt | Schwere Broker-Pakete (Erlang, Redis) |
-| **10. Sicherheits-SLA & Multi-OS CI** | `INV-SLA-10` | **48h SLA / Windows & Linux Matrix** | Enterprise-Hersteller-SLA | Community / Inaktiv | Proprietäre AGB-Bedingungen | Open-Source-Community |
+| Technische Dimension | Governance-Invariante | ticket-master |
+|:---|:---:|:---:|
+| **1. Offline-First & Zero Egress** | `INV-LOCAL-01` | **100% Lokal (Lokale Platte, 0 Telemetrie)** |
+| **2. Prompt-Driven Agent Native** | `INV-WORKFLOW-02` | **Position-0-Agenten-Betriebsmodus** |
+| **3. Score-Basiertes 5D-Routing** | `INV-ROUTING-03` | **Deterministisches 5-Dimensionen-Scoring** |
+| **4. Atomare Multi-System-Claims** | `INV-CLAIM-04` | **Atomarer Datei-Rename (`.claim-…`)** |
+| **5. Token-sparendes Companion-Muster** | `INV-COMPANION-05` | **Wiederverwendbare Domänen-Begleiter** |
+| **6. Formloser Intake & Formalisierung** | `INV-INTAKE-06` | **Byte-erhaltend (`--from-file`)** |
+| **7. Auditor-Brücke & Sparmodus** | `INV-AUDITOR-07` | **Fail-Closed Token-Budget-Gate** |
+| **8. Unprivilegierte Ausführung** | `INV-UNPRIV-08` | **Strikter RunAsInvoker (Benutzermodus)** |
+| **9. 0 Pflicht-Abhängigkeiten** | `INV-PORTABLE-09` | **Reine Python-Standardbibliothek (`[]`)** |
+| **10. Sicherheits-SLA & Multi-OS CI** | `INV-SLA-10` | **48h SLA / Windows & Linux Matrix** |
 
 ---
 
@@ -171,7 +152,7 @@ Die folgende Matrix vergleicht `ticket-master` mit bestehenden Issue-Trackern, A
 - **`INV-AUDITOR-07` (Auditor Bridge & Fail-Closed Sparmodus Gate):** Die Brücke zu `open201miles/system-auditor` respektiert aktive Token-Sparmodus-Stufen (`spar_gate`), verhindert unnötige Läufe und wandelt Befunde mit automatischer Deduplizierung in Entwurfstickets um.
 - **`INV-UNPRIV-08` (Unprivileged User-Mode Operation — `RunAsInvoker`):** Alle Werkzeuge, Starter und Skripte laufen mit normalen Benutzerrechten ohne UAC-Elevation, Root-Rechte oder administrative Privilegien.
 - **`INV-PORTABLE-09` (Zero Mandatory Runtime Dependencies):** Kern und Kommandozeilenwerkzeuge nutzen ausschließlich die Python-Standardbibliothek (`dependencies = []`). Optionale Extras wie `clutch-router` sind sauber isoliert.
-- **`INV-SLA-10` (Open-Source Governance & 48h Security SLA):** Freie MIT-Lizenz, offene PEP 621/639 Metadaten, Multi-OS CI-Matrix (Ubuntu, Windows) auf Python 3.10–3.13 und ein verbindliches 48-Stunden-Sicherheits-Reaktionsfenster.
+- **`INV-SLA-10` (Open-Source Governance & 48h Security SLA):** Freie MIT-Lizenz, offene PEP 621/639 Metadaten, Multi-OS CI-Matrix (Ubuntu, Windows) auf Python 3.10–3.13 und ein angestrebtes 48-Stunden-Sicherheits-Reaktionsfenster.
 
 ---
 

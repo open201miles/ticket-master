@@ -59,4 +59,4 @@ ticket-master strictly enforces ten foundational governance and runtime invarian
 - INV-AUDITOR-07: Auditor Bridge (seamless system-auditor bridge with fail-closed sparmodus token-budget gating)
 - INV-UNPRIV-08: Unprivileged Execution (standard user-mode execution RunAsInvoker; zero UAC or root privileges required)
 - INV-PORTABLE-09: Zero Dependencies (pure Python standard library dependencies = []; extras cleanly isolated)
-- INV-SLA-10: Transparent SLA (permissive MIT license, automated multi-OS CI matrix, and committed 48h security SLA)
+- INV-SLA-10: Transparent SLA (permissive MIT license, automated multi-OS CI matrix, and targeted 48h security SLA)

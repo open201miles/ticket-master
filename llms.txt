@@ -31,7 +31,7 @@ Canonical repository: https://github.com/open201miles/ticket-master
   quality gates, unprivileged RunAsInvoker execution, and governance invariants.
 - Statutory liability disclaimer: unpaid open-source donation under § 521 BGB
   (liability limited to intent and gross negligence).
-- Committed security response SLA: 48-hour initial response, 5 business days triage.
+- Targeted security response SLA: 48-hour initial response, 5 business days triage.
 - Optional `system-auditor` bridge (`lib/auditor_bridge.py`): opt-in
   spawn/skip decision for the sibling `open201miles/system-auditor` module,
   gated by a three-valued sparmodus read and never recomputing
