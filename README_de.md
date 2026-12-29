@@ -694,9 +694,33 @@ Das vollständige Kategorien-Modell (Ein-/Ausgangsregeln, Autonomie-Loop, STATUS
 
 Neue IDs enthalten neunstellige Zufallszahlen, die ausschließlich über `lib/ticket_writer.py` erzeugt werden.
 
+### Tickets lokal mit mile201 reservieren
+
+Mit dieser optionalen Einstellung koordinierst du **Sitzungen am selben lokalen mile201-Dienst**. Unabhängige lokale Dienste auf verschiedenen Rechnern können einander keine Tickets sperren. Bestehende Installationen behalten ihr gewähltes Verfahren. In der Beispielkonfiguration bleiben Reservierungen ausgeschaltet.
+
+Für den ausdrücklich aktivierten Betrieb ergänzt du die lokale Konfiguration um den folgenden Abschnitt. Setze den Port deines bereits gekoppelten mile201-Dienstes mit Unterstützung für `mile201.task-lease.v1` ein.
+
+```json
+{
+  "bach_lease": {
+    "enabled": true,
+    "backend": "mile201",
+    "lead_url": "http://127.0.0.1:8810",
+    "ttl_seconds": 1800,
+    "fail_open": false
+  }
+}
+```
+
+- Übergib die vorhandene Geräteberechtigung über `TICKET_MASTER_MILE201_TOKEN` in der Prozessumgebung. Halte sie aus Dateien und Protokollen heraus. Jede unabhängige Sitzung braucht eine eigene stabile Kennung in `TICKET_MASTER_LEASE_SESSION`. Andernfalls verwendet der Adapter `CODEX_THREAD_ID` oder `CLAUDE_CODE_SESSION_ID`. Der Rechnername reicht dafür nicht aus.
+- Übernimm das Ticket vor der Arbeit mit `ticket_mover.py --claim-current-host`. Der Dienst reserviert die Ticketkennung direkt. Titel, Notizen und Ergebnisse bleiben lokal. Unter **Aufgaben → Reservierte Tickets** zeigt die passende Oberfläche aktive Kennungen, Gerätekürzel, Generationen und Fristen. Eigene Aufgaben haben getrennte Bedienelemente in der Detailansicht.
+- Verlängere rechtzeitig aus derselben Sitzung mit `--renew-leases`. Standard sind 30 Minuten, zulässig sind 60 bis 86400 Sekunden. Bei Fristablauf endet die Bearbeitung. Eine neue Übernahme braucht eine neue Bestätigung und Generation. Bei Konflikten oder fehlender Bestätigung stoppt der Adapter auch dann, wenn für BACH der Dateibetrieb als Ersatz erlaubt ist. Er übernimmt keine Ansprüche automatisch aus Dateinamen.
+- Die üblichen Befehle zur Rückgabe und zum Abschluss geben die Reservierung frei. Eine ausstehende Freigabe lässt sich aus der zuständigen Sitzung mit `--renew-leases` erneut versuchen. Bewahre die privaten Nachweise außerhalb synchronisierter Ordner auf. Standard ist `<HOME>/.ticket-master/mile201_leases.json`. Eine andere Sitzung erhält durch den Dateinamen keinen Zugriff.
+- Als Adresse ist nur `http://127.0.0.1:<Port>` zulässig. Die Einstellung stellt keine Geräteberechtigung aus und ändert keinen Netzwerkzugang.
+
 ### Servermodus (Leases zuerst)
 
-Mit `bach_lease.enabled = true` ist die Lease-Instanz (`lib/bach_lease.py`) der kanonische Claim und der Dateisuffix `T-….<HOST>.txt` dient nur der Anzeige:
+Mit `bach_lease.enabled = true` und `backend = "bach"` (Standard) ist die Lease-Instanz (`lib/bach_lease.py`) der kanonische Claim und der Dateisuffix `T-….<HOST>.txt` dient nur der Anzeige:
 - **Vor jeder Arbeit mit Lease claimen** — auch bei gerade selbst angelegten Tickets und Fast-Lane-Einzeilern (`ticket_writer.py` → `ACTIONABLE` → `--claim-current-host` → `SOLVED`, holt einen Lease und gibt ihn mit Outcome `done` frei, damit der Lead die Arbeit sieht).
 - **Reiner Dateibetrieb nur als Fallback (`fail_open = true`)**, wenn der Lead nicht erreichbar ist oder das Token fehlt: `ticket_mover.py` ergänzt automatisch `YYYY-MM-DD | <worker> | Claim ohne Lease (Fallback Dateibetrieb): <Grund>` in `VERLAUF` und markiert `pending_lease` im Cache. `409` (fremder Holder) ist **nie** ein Fallback und lehnt den Claim immer ab.
 - **Beim Boot Backfill ausführen** (holt fehlende/`pending_lease`-Leases in `ACTIONABLE` und `QUEUED` nach; `--renew-leases` räumt zudem inaktive Cache-Einträge auf und führt am Ende den Backfill aus):

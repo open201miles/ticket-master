@@ -26,6 +26,13 @@ in each `T-….<HOST>.txt`); the shared `tickets/_logs/` intake log is deprecate
 3. **Go to Position 0.** Orient yourself on the configured projects, then wait
    silently for the user's first ticket. Do not act until a ticket arrives.
 
+## Optional local reservations
+
+For a configured `bach_lease.backend = "mile201"`, reserve each ticket from
+its own worker session before editing. Renew in that session and stop at
+expiry. A host suffix alone gives no authority. See the README for the
+loopback-only setup and the **Tasks → Reserved tickets** view.
+
 ## The loop (per ticket)
 
 ```

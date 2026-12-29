@@ -92,6 +92,7 @@ _OUTCOME_BY_CLUSTER = {
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "enabled": False,
+    "backend": "bach",
     "lead_url": "",
     "ttl_profile": "M",
     "fail_open": False,
@@ -147,6 +148,10 @@ def is_pending_lease_entry(entry: object) -> bool:
 
 def has_lease_capability(entry: object) -> bool:
     """True when a cache entry holds a syntactically usable task/lease capability."""
+    if isinstance(entry, dict) and entry.get("backend") == "mile201":
+        return (isinstance(entry.get("lease_id"), str)
+                and re.fullmatch(r"[a-f0-9]{32}", entry["lease_id"]) is not None
+                and type(entry.get("fence")) is int and entry["fence"] > 0)
     return (
         isinstance(entry, dict)
         and not is_pending_lease_entry(entry)
@@ -183,8 +188,16 @@ def load_config(config: dict | None = None) -> dict[str, Any]:
     merged = dict(DEFAULT_CONFIG)
     if isinstance(raw, dict):
         merged.update({k: v for k, v in raw.items() if not str(k).startswith("_")})
+    if merged.get("backend") == "mile201":
+        merged.setdefault("ttl_seconds", 1800)
+        if merged["state_file"] == DEFAULT_CONFIG["state_file"]:
+            merged["state_file"] = "<HOME>/.ticket-master/mile201_leases.json"
+        if merged["token_env"] == DEFAULT_CONFIG["token_env"]:
+            merged["token_env"] = "TICKET_MASTER_MILE201_TOKEN"
+        # Never try a BACH keyring entry when switching an existing installation.
+        merged.update(keyring_service="", keyring_entries=[])
     merged["enabled"] = merged.get("enabled") is True
-    merged["fail_open"] = merged.get("fail_open") is True
+    merged["fail_open"] = merged.get("backend") == "bach" and merged.get("fail_open") is True
     return merged
 
 
@@ -231,6 +244,13 @@ def load_state(cfg: dict) -> dict[str, dict]:
         return {}
     except (OSError, ValueError) as exc:
         raise LeaseUnavailableError(f"lease cache unreadable: {type(exc).__name__}") from exc
+    if cfg.get("backend") == "mile201" and (
+        not isinstance(data, dict) or any(
+            not isinstance(v, dict) or v.get("backend") != "mile201" or v.get("resource") != k
+            for k, v in data.items()
+        )
+    ):
+        raise LeaseUnavailableError("use a separate, valid mile201 cache")
     return data if isinstance(data, dict) else {}
 
 
@@ -304,6 +324,10 @@ def save_state(cfg: dict, state: dict[str, dict]) -> None:
 def _same_capability(current: object, expected: dict) -> bool:
     if not isinstance(current, dict):
         return False
+    if current.get("backend") == "mile201" or expected.get("backend") == "mile201":
+        return current.keys() == expected.keys() and all(
+            type(current[k]) is type(v) and current[k] == v for k, v in expected.items()
+        )
     return all(
         type(current.get(key)) is type(expected.get(key)) and current.get(key) == expected.get(key)
         for key in ("task_id", "lease_id", "fence", "worker_id", "pending_lease", "status")
@@ -757,7 +781,15 @@ class BachLeaseClient:
 
 
 def _client(cfg: dict, client: BachLeaseClient | None, host: str | None) -> BachLeaseClient:
-    return client or BachLeaseClient(cfg, host=host)
+    if cfg.get("backend", "bach") == "bach":
+        return client or BachLeaseClient(cfg, host=host)
+    if cfg.get("backend") != "mile201":
+        raise LeaseUnavailableError("unknown lease backend")
+    if __package__:
+        from .mile201_lease import Mile201LeaseClient
+    else:
+        from mile201_lease import Mile201LeaseClient
+    return client or Mile201LeaseClient(cfg, host=host)
 
 
 def record_pending_lease(ticket_id: str, *, host: str, reason: str = "",
@@ -822,7 +854,8 @@ def claim_lease_status(ticket: Path | str, *, host: str, config: dict | None = N
     if ticket_id is None:
         raise LeaseUnavailableError(f"cannot derive a ticket id from {ticket.name!r}")
     try:
-        _client(cfg, client, host).acquire(ticket_id, _title_of(ticket, ticket_id))
+        title = "" if cfg.get("backend") == "mile201" else _title_of(ticket, ticket_id)
+        _client(cfg, client, host).acquire(ticket_id, title)
     except LeaseConflictError:
         raise  # never fail-open on a real conflict
     except LeaseUnavailableError as exc:
@@ -901,6 +934,10 @@ def clean_inactive_lease(ticket_id: str, outcome: str, *, result_ref: str = "",
         entry = state.get(ticket_id)
         if entry is None:
             return "absent", "not in cache"
+        if cfg.get("backend") == "mile201":
+            if _client(cfg, client, None).release(ticket_id, outcome):
+                return "released", "reservation released"
+            return "error", "reservation not released"
         task_id = _valid_task_id(entry.get("task_id"))
         if is_pending_lease_entry(entry) or task_id is None or not entry.get("lease_id"):
             _update_cache_entry(cfg, ticket_id, entry, None)
@@ -962,7 +999,10 @@ def renew_leases(*, config: dict | None = None, client: BachLeaseClient | None =
             if ticket_id in skipped or is_pending_lease_entry(state.get(ticket_id)):
                 continue
             try:
-                ok = _client(cfg, client, host).renew(ticket_id)
+                lease_client = _client(cfg, client, host)
+                if cfg.get("backend") == "mile201" and not only and not lease_client.owns(state[ticket_id]):
+                    continue
+                ok = lease_client.renew(ticket_id)
                 results.append((ticket_id, ok, "renewed" if ok else "not renewed (no cache entry or lead refused)"))
             except LeaseError as exc:
                 results.append((ticket_id, False, str(exc)))

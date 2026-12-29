@@ -556,6 +556,44 @@ def verify_claim_host(claim_host: str, *, sync_root: Path | str) -> tuple[str, s
     return host, slot, snapshot
 
 
+def _held_deadline(client, key: str) -> str:
+    entry = bach_lease.load_state(client.cfg).get(key)
+    client.check_owner(key, entry)
+    return datetime.fromtimestamp(entry["expires_at"], timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def require_edit_lease(path: Path, target: Path | None = None) -> str | None:
+    """Return a confirmed expiry, empty for triage or None outside mile201.
+
+    A suffix in a waiting folder is historical. A suffix in a working
+    folder alone never proves ownership, even on this computer.
+    """
+    cfg = bach_lease.load_config()
+    if not cfg["enabled"] or cfg.get("backend") != "mile201":
+        return None
+    key = bach_lease.ticket_id_of(path.name)
+    if not key:
+        raise bach_lease.LeaseUnavailableError("missing ticket identity")
+    if target and key != bach_lease.ticket_id_of(target.name):
+        raise bach_lease.LeaseUnavailableError("reservation cannot change ticket id")
+    working = path.parent.name.upper() in WORKING_SUBDIRS
+    taking = target and target.parent.name.upper() in WORKING_SUBDIRS and claim_suffix(target.name)
+    if not taking and not (working and (claim_suffix(path.name) or key in bach_lease.load_state(cfg))):
+        return ""
+    client = bach_lease._client(cfg, None, None)
+    if not client.renew(key):
+        raise bach_lease.LeaseConflictError("claim explicitly before editing this ticket")
+    return _held_deadline(client, key)
+
+
+def align_claim_deadline(text: str, deadline: str | None) -> str:
+    if deadline:
+        fields = parse_fields(text)
+        if fields.get("ROUTING_SCHEMA") == str(ROUTING_SCHEMA) and fields.get("CLAIMED_BY_HOST"):
+            return update_fields(text, {"CLAIM_LEASE_UNTIL": deadline})
+    return text
+
+
 def _lease_take(source: Path, host: str, dry_run: bool) -> tuple[bool, str | None]:
     """Take the optional BACH task lease BEFORE a claim rename (lib/bach_lease.py).
 
@@ -565,6 +603,12 @@ def _lease_take(source: Path, host: str, dry_run: bool) -> tuple[bool, str | Non
     """
     if dry_run:
         return False, None
+    cfg = bach_lease.load_config()
+    if cfg["enabled"] and cfg.get("backend") == "mile201":
+        client = bach_lease._client(cfg, None, host)
+        bach_lease.claim_lease_status(source, host=host, client=client)
+        # Roll back only a new claim, never a renewal of an existing reservation.
+        return client.new_claim, None
     return bach_lease.claim_lease_status(source, host=host)
 
 
@@ -873,15 +917,22 @@ def claim_contract_current_host(ticket: Path | str, *, claim_host: str,
                 host,
             )
             return move_ticket(source, source.parent, new_name=final_name, dry_run=True)
-        source = recover_expired_claim(
-            source,
-            now=now,
-            reason=(reason or "lease_expired"),
-            worktree=worktree,
-            branch=branch,
-        )
-    leased, fallback_reason = _lease_take(source, host, dry_run)
+    cfg = bach_lease.load_config()
+    native = cfg["enabled"] and cfg.get("backend") == "mile201"
+    leased, fallback_reason = False, None
+    if native:
+        leased, fallback_reason = _lease_take(source, host, dry_run)
     try:
+        if recover_expired and parsed.claim:
+            source = recover_expired_claim(
+                source,
+                now=now,
+                reason=(reason or "lease_expired"),
+                worktree=worktree,
+                branch=branch,
+            )
+        if not native:
+            leased, fallback_reason = _lease_take(source, host, dry_run)
         claimed = claim_contract(
             source, host=host, actor=actor, runner=runner, now=now, dry_run=dry_run
         )
@@ -1282,6 +1333,8 @@ def move_ticket(source: Path | str, dest_dir: Path | str,
         current_text = source.read_text(encoding="utf-8")
         if content_hash(current_text) != expected_hash:
             raise StaleContentError(source, current_text)
+    if not dry_run:
+        require_edit_lease(source, target)
     if readback_line and not dry_run:
         # Written into the SOURCE before the copy, so the protocol travels with
         # the ticket in the same atomic move instead of needing a second write
@@ -1517,6 +1570,7 @@ def mark_delegated(ticket: Path | str, agent: str, *,
         text = text.rstrip("\n") + f"\n{marker}\n"
     if provenance.stamp not in text:
         text = text.rstrip("\n") + f"\n{provenance.stamp}\n"
+    require_edit_lease(ticket)
     atomic_write_text(ticket, text)
 
 
@@ -1693,6 +1747,12 @@ def maintain_lease_cache(tickets_dir: Path | str, *, host: str | None = None,
     )
     locations = _ticket_locations_by_id(base)
     results: list[tuple[str, str, str]] = []
+    if cfg.get("backend") == "mile201":
+        try:
+            lease_client = bach_lease._client(cfg, client, host)
+        except bach_lease.LeaseError as exc:
+            return [("-", "aborted", str(exc))]
+        state = {key: value for key, value in state.items() if lease_client.owns(value)}
     for ticket_id in sorted(state):
         entry = state.get(ticket_id)
         if (
@@ -1703,6 +1763,16 @@ def maintain_lease_cache(tickets_dir: Path | str, *, host: str | None = None,
         ):
             continue
         locs = locations.get(ticket_id, [])
+        if cfg.get("backend") == "mile201":
+            if entry.get("release_pending"):
+                action, message = bach_lease.clean_inactive_lease(
+                    ticket_id, "return", config=config, client=lease_client)
+                results.append((ticket_id, action, message))
+                continue
+            if len(locs) > 1 or (locs and locs[0][0] in WORKING_SUBDIRS
+                                 and claim_suffix(locs[0][1].name) != lease_client.host):
+                results.append((ticket_id, "error", "ambiguous or missing file claim; not renewed"))
+                continue
         if not locs:
             results.append((ticket_id, "unknown", f"UNKNOWN {ticket_id} (kept, not renewed)"))
             continue
@@ -1729,6 +1799,45 @@ def maintain_lease_cache(tickets_dir: Path | str, *, host: str | None = None,
     return results
 
 
+def _sync_v2_renewals(queue: Path, results: list[tuple[str, bool, str]], host: str) -> None:
+    """Only update a v2 deadline after this session's confirmed online renewal."""
+    cfg = bach_lease.load_config()
+    if not cfg["enabled"] or cfg.get("backend") != "mile201":
+        return
+    if __package__:
+        from .routing_contract import _atomic_write_bytes
+    else:
+        from routing_contract import _atomic_write_bytes
+    locations = _ticket_locations_by_id(queue)
+    for index, (key, ok, _) in enumerate(results):
+        if not ok:
+            continue
+        try:
+            matches = locations.get(key, [])
+            if len(matches) != 1 or matches[0][0] not in WORKING_SUBDIRS:
+                raise bach_lease.LeaseConflictError("ticket location changed during renewal")
+            path = matches[0][1]
+            if claim_suffix(path.name) != host:
+                raise bach_lease.LeaseConflictError("ticket claim changed during renewal")
+            if not parse_ticket_name(path.name).is_v2:
+                continue
+            original = path.read_bytes()
+            text = original.decode("utf-8-sig")
+            if parse_fields(text).get("CLAIMED_BY_HOST") != host:
+                raise bach_lease.LeaseConflictError("file owner differs from claim")
+            deadline = _held_deadline(bach_lease._client(cfg, None, host), key)
+            if parse_fields(text).get("CLAIM_LEASE_UNTIL") == deadline:
+                continue
+            updated = align_claim_deadline(text.replace("\r\n", "\n"), deadline)
+            if b"\r\n" in original:
+                updated = updated.replace("\n", "\r\n")
+            if path.read_bytes() != original:
+                raise bach_lease.LeaseConflictError("ticket changed during renewal")
+            _atomic_write_bytes(path, updated.encode("utf-8-sig" if original.startswith(b"\xef\xbb\xbf") else "utf-8"))
+        except (ValueError, RuntimeError, OSError):
+            results[index] = (key, False, "file deadline not confirmed; check the ticket before continuing")
+
+
 def backfill_leases(tickets_dir: Path | str | None = None, *, host: str | None = None,
                     sync_root: Path | str | None = None,
                     dry_run: bool = False, config: dict | None = None,
@@ -1750,6 +1859,8 @@ def backfill_leases(tickets_dir: Path | str | None = None, *, host: str | None =
     cfg = bach_lease.load_config(config)
     if not cfg["enabled"]:
         return []
+    if cfg.get("backend") == "mile201":
+        return [("-", "FAILED", "mile201 requires an explicit claim per session")]
     try:
         state = bach_lease.load_state(cfg)
     except bach_lease.LeaseError as exc:
@@ -2084,6 +2195,7 @@ def _cli(argv: list[str] | None = None) -> int:
             if action in ("unknown", "inbox", "error") and tid != "-"
         }
         results = bach_lease.renew_leases(host=host, skip=skip_renew)
+        _sync_v2_renewals(raw_queue_dir, results, host)
         for ticket_id, ok, message in results:
             print(f"{'RENEWED' if ok else 'NOT RENEWED'}: {ticket_id} -- {message}")
         print(f"{sum(1 for _, ok, _ in results if ok)}/{len(results)} lease(s) renewed")
@@ -2093,9 +2205,11 @@ def _cli(argv: list[str] | None = None) -> int:
             print(f"REFUSED: {exc}")
             return 1
         already_valid = {tid for tid, ok, _ in results if ok}
-        backfill_results = backfill_leases(
-            queue_dir, host=host, already_valid=already_valid
-        )
+        backfill_results = []
+        if bach_lease.load_config().get("backend") != "mile201":
+            backfill_results = backfill_leases(
+                queue_dir, host=host, already_valid=already_valid
+            )
         for ticket_id, status, detail in backfill_results:
             print(_format_backfill_line(ticket_id, status, detail))
         recovered = {tid for tid, status, _ in backfill_results if status == "LEASED"}
@@ -2148,6 +2262,7 @@ def _cli(argv: list[str] | None = None) -> int:
             else:
                 target = recover_expired_claim(
                     args.recover_expired_claim,
+                    reserve_for_release=True,
                     reason=(args.reason or "lease_expired"),
                     worktree=args.worktree,
                     branch=args.branch,
