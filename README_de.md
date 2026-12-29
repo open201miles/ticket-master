@@ -352,7 +352,9 @@ Die hier früher enthaltene Audit-Rolle hat ihr eigenes Zuhause:
 
 **Was bleibt hier?** Alles rund um Tickets: Format, Kategorien, Lebenszyklus, IDs, Routing. Der Auditor ist heute ein reiner **Konsument** — er kennt eine Schnittstelle („Maßnahme erfassen") und erhält eine Referenz zurück.
 
-**Migration:** `prompts/TICKET-WRITER.*.md` bleiben vorerst als historische Nachweise erhalten, als überholt markiert und mit Verweis auf den neuen Rollen-Prompt. Nichts in diesem Repository hängt mehr von ihnen ab.
+Die Agentenbibliothek bietet aus diesem Modul nur `ticket-master:ticket-master` an. Die historischen Texte `prompts/TICKET-WRITER.*.md` bleiben zum Nachlesen erhalten. Wenn ein älterer Entwurf `ticket-master:ticket-writer` enthält, prüfe die fehlende Rolle und wähle für eine Systemprüfung bei Bedarf die separat installierte Rolle `system-auditor:system-auditor`. Das Modul stellt Entwürfe nicht automatisch um.
+
+Tickets erfasst du wie bisher über `lib/ticket_writer.py` oder den integrierten Eingang. Dafür brauchst du keine Audit-Rolle.
 
 ### Auditor-Brücke (optional, wenn `system-auditor` installiert ist)
 

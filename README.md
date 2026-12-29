@@ -366,7 +366,9 @@ The auditing role that used to live here now has its own home:
 
 **What stays here.** Everything about tickets: format, categories, lifecycle, IDs, routing. The auditor is now a plain **consumer** — it knows one interface, "record a measure", and gets a reference back. It does not mint ticket IDs and does not know the category tree. Where no ticket system is installed, it writes files instead.
 
-**Migration.** `prompts/TICKET-WRITER.*.md` remain in place for now, marked as superseded and pointing at the new role prompt. Nothing in this repository depends on them.
+The agent library offers only `ticket-master:ticket-master` from this module. The historical `prompts/TICKET-WRITER.*.md` files remain available for reference. If an older draft refers to `ticket-master:ticket-writer`, review the missing role. For system audits you can select the separately installed `system-auditor:system-auditor` role. This module never reassigns drafts automatically.
+
+Keep using `lib/ticket_writer.py` or the built-in intake to capture tickets. Neither requires an audit role.
 
 ### Auditor bridge (optional, only if `system-auditor` is installed)
 
