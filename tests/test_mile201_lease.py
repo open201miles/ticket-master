@@ -450,3 +450,28 @@ def test_confirmed_heartbeat_keeps_api_and_v2_deadlines_together(native, monkeyp
     })
     assert mover.release_claim(owned) == ticket
     assert not lease.load_state(native.cfg)
+
+
+@pytest.mark.parametrize("spelling", ["host-a", "Host-A"])
+def test_claim_renew_release_with_local_hostname_spelling(native, monkeypatch, spelling):
+    monkeypatch.setattr(mover.socket, "gethostname", lambda: spelling + ".local")
+    snapshot = native.root / "_config-state/snapshots/laptop.json"
+    snapshot.write_text(json.dumps({"host": spelling, "slot": "laptop"}), encoding="utf-8")
+    owned = native.claim()
+    assert mover.claim_suffix(owned.name) == spelling
+    assert lease.load_state(native.cfg)[KEY]["worker_id"] == "ticket-master@HOST-A"
+    native.lead.now += 3
+    assert mover._cli(["--renew-leases", "--host", "HOST-A", "--sync-root", str(native.root),
+                       "--tickets-dir", str(native.queue)]) == 0
+    assert native.lead.calls[-1][0].endswith("/renew")
+    assert lease.load_state(native.cfg)[KEY]["expires_at"] == native.lead.now + 60
+    assert mover._cli(["--release-session", "--host", spelling, "--tickets-dir", str(native.queue)]) == 0
+    assert native.path.is_file() and not lease.load_state(native.cfg)
+
+
+def test_same_session_receipt_cannot_renew_a_different_file_claim(native):
+    claimed = native.claim()
+    moved = claimed.rename(claimed.with_name(f"{KEY}.HOST-B.txt"))
+    count = len(native.lead.calls)
+    assert mover._cli(["--renew-leases", "--host", "HOST-A", "--tickets-dir", str(native.queue)]) == 1
+    assert moved.is_file() and len(native.lead.calls) == count

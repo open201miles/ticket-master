@@ -1769,8 +1769,11 @@ def maintain_lease_cache(tickets_dir: Path | str, *, host: str | None = None,
                     ticket_id, "return", config=config, client=lease_client)
                 results.append((ticket_id, action, message))
                 continue
+            # The file suffix retains the verified host spelling. The receipt
+            # uses an uppercase worker ID, checked independently by owns().
+            file_host = _normalize_host_token(host or socket.gethostname())
             if len(locs) > 1 or (locs and locs[0][0] in WORKING_SUBDIRS
-                                 and claim_suffix(locs[0][1].name) != lease_client.host):
+                                 and claim_suffix(locs[0][1].name) != file_host):
                 results.append((ticket_id, "error", "ambiguous or missing file claim; not renewed"))
                 continue
         if not locs:
