@@ -4,6 +4,13 @@ All notable changes to ticket-master are documented here.
 
 ## [Unreleased]
 
+### Local mile201 ticket reservations
+
+- Recheck file identity and ownership across remote calls, preserve concurrent edits and align active ticket deadlines. Retire expired local release retries separately from confirmed releases.
+
+- Add an opt-in adapter for the `mile201.task-lease.v1` protocol. It coordinates workers on a single local service by ticket ID, session and generation. Existing BACH and disabled configurations keep their behavior.
+- Protect ticket notes and lifecycle transitions with confirmed reservations, including contract deadlines, pending release retries and explicit recovery. No fallback to a filename or automatic adoption by another session.
+
 ### Write paths: fault-injection tests and cut-off files after a failed create (T-20261208-625953701)
 
 - New `tests/test_fault_injection_writes.py` breaks the write of ticket_note, routing_contract (atomic rewrite, exclusive rewrite-move), `move_ticket`, `ticket_writer.create` and the queue marker, the BACH lease state cache, the bundles registry, the message ledgers and the companion claim/ack/dispatch attempt with `ENOSPC`, `EIO` (fsync) and `PermissionError` (replace). Each case checks that the old content is byte-identical, the call fails, no temporary file is left and no cut-off new file stays behind.

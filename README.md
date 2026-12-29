@@ -716,9 +716,34 @@ For legacy schema-v1 tickets in a cloud-synced folder, claims are signalled via 
 
 Every new ID is a 9-digit random value minted exclusively by `lib/ticket_writer.py` (directly or through `bin/ticket_master.py --intake`). Never copy the template to create a ticket, and never choose or increment the numeric component manually.
 
+### Local ticket reservations with mile201
+
+An optional alternative to the BACH server mode below. This coordinates **sessions using the same local mile201 service**. Independent loopback services on different computers cannot exclude each other. Existing installations stay on their configured backend. The example configuration keeps leases disabled.
+
+For an explicitly enabled installation, use the following section in the local configuration. Replace the sample port with the port of an already paired mile201 service that supports `mile201.task-lease.v1`.
+
+```json
+{
+  "bach_lease": {
+    "enabled": true,
+    "backend": "mile201",
+    "lead_url": "http://127.0.0.1:8810",
+    "ttl_seconds": 1800,
+    "fail_open": false
+  }
+}
+```
+
+- Supply the existing device credential through `TICKET_MASTER_MILE201_TOKEN` in the process environment. Keep it out of files and logs. Give each independent worker a distinct stable `TICKET_MASTER_LEASE_SESSION`. The client otherwise uses `CODEX_THREAD_ID` or `CLAUDE_CODE_SESSION_ID`. A host name is insufficient.
+- Use `ticket_mover.py --claim-current-host` on a ticket before working. The service reserves the ticket ID directly. Titles, notes and results stay local. **Tasks → Reserved tickets** in the matching GUI shows active ticket IDs, device aliases, generations and deadlines. Native tasks have separate controls in their details.
+- Use `--renew-leases` from the same session before the confirmed deadline (default 30 minutes, range 60–86400 seconds). Stop at expiry. A new claim needs fresh confirmation and a new generation. The adapter refuses conflicting claims, missing confirmations and automatic backfill even if legacy fallback is configured.
+- A duplicate file, different host or inconsistent contract stops the operation. Check the files before retrying. An edit arriving during a request is preserved. Delegation and moves within active queues carry over the confirmed deadline.
+- The normal release and completion commands release the reservation. Retry a pending release with `--renew-leases` from its owning session. Once both local clocks reach the deadline, `REMOVED` marks the retired local retry receipt. Only `RELEASED` confirms release by the service. Preserve the private receipt cache (`<HOME>/.ticket-master/mile201_leases.json` by default) outside synced directories. A different session cannot inherit the receipt from a filename.
+- Only a literal `http://127.0.0.1:<port>` is accepted. This configuration does not issue credentials or change network access.
+
 ### Server Mode (Leases First) — Servermodus (Leases zuerst)
 
-With `bach_lease.enabled = true`, the lease authority (`lib/bach_lease.py`) is the canonical claim and the filename suffix `T-….<HOST>.txt` is only a display:
+With `bach_lease.enabled = true` and `backend = "bach"` (the default), the lease authority (`lib/bach_lease.py`) is the canonical claim and the filename suffix `T-….<HOST>.txt` is only a display:
 - **Claim with a lease before working on any ticket** — including tickets you just created and fast-lane one-liners (`ticket_writer.py` → `ACTIONABLE` → `--claim-current-host` → `SOLVED`, which takes a lease and releases it with outcome `done` so the lead sees the work).
 - **Pure file mode only as fallback (`fail_open = true`)** when the lead is unreachable or the token is missing: `ticket_mover.py` automatically appends `YYYY-MM-DD | <worker> | Claim ohne Lease (Fallback Dateibetrieb): <reason>` to `VERLAUF` and marks `pending_lease` in the cache. `409` (foreign holder) is **never** a fallback and always refuses the claim.
 - **Run backfill at boot** (acquires missing/`pending_lease` leases in `ACTIONABLE` and `QUEUED`; `--renew-leases` also cleans inactive cache entries and runs backfill at the end):

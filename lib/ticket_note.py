@@ -165,6 +165,17 @@ def update_ticket_note(
         normalized_text = insert_verlauf_entry(normalized_text, formatted_entry)
         verlauf_appended = True
 
+    deadline = None
+    if not dry_run:
+        if __package__:
+            from .ticket_mover import align_claim_deadline, require_edit_lease
+        else:
+            from ticket_mover import align_claim_deadline, require_edit_lease
+        deadline = require_edit_lease(ticket_path)
+        normalized_text = align_claim_deadline(normalized_text, deadline)
+        if ticket_path.read_bytes() != raw_bytes:
+            raise StaleContentError(ticket_path, ticket_path.read_text(encoding="utf-8-sig"))
+
     # Reconstitute target newline and byte encoding
     final_text = normalized_text.replace("\n", eol)
     final_bytes = (b"\xef\xbb\xbf" if has_bom else b"") + final_text.encode("utf-8")
@@ -180,11 +191,13 @@ def update_ticket_note(
                 handle.write(final_bytes)
                 handle.flush()
                 os.fsync(handle.fileno())
+            if deadline and ticket_path.read_bytes() != raw_bytes:
+                raise StaleContentError(ticket_path, ticket_path.read_text(encoding="utf-8-sig"))
             os.replace(tmp_path, ticket_path)
         finally:
             if tmp_path.exists():
                 tmp_path.unlink()
-        if verlauf_appended:
+        if verlauf_appended and deadline is None:
             _heartbeat_lease(ticket_path.name)
 
     return {

@@ -928,16 +928,24 @@ def _require_verified_queue(path: Path | str) -> None:
 
 
 def _atomic_rewrite(path: Path, text: str) -> None:
-    _atomic_write_bytes(path, text.encode("utf-8"))
+    if __package__:
+        from .ticket_mover import align_claim_deadline, require_edit_lease
+    else:
+        from ticket_mover import align_claim_deadline, require_edit_lease
+    before = path.read_bytes()
+    text = align_claim_deadline(text, require_edit_lease(path))
+    if path.read_bytes() != before:
+        raise StaleContentError(path, path.read_text(encoding="utf-8"))
+    _atomic_write_bytes(path, text.encode("utf-8"), expected=before)
 
 
-def atomic_write_text(path: Path, text: str) -> None:
+def atomic_write_text(path: Path, text: str, *, expected: bytes | None = None) -> None:
     """`Path.write_text(text, encoding="utf-8")` as an atomic replace: the same bytes on disk (platform newline
     translation included), but a write that breaks half way no longer truncates the file."""
-    _atomic_write_bytes(Path(path), text.replace("\n", os.linesep).encode("utf-8"))
+    _atomic_write_bytes(Path(path), text.replace("\n", os.linesep).encode("utf-8"), expected=expected)
 
 
-def _atomic_write_bytes(path: Path, data: bytes) -> None:
+def _atomic_write_bytes(path: Path, data: bytes, *, expected: bytes | None = None) -> None:
     _require_verified_queue(path)
     fd, raw_tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     tmp = Path(raw_tmp)
@@ -946,13 +954,16 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
+        if expected is not None and path.read_bytes() != expected:
+            raise StaleContentError(path, path.read_text(encoding="utf-8-sig"))
         os.replace(tmp, path)
     finally:
         if tmp.exists():
             tmp.unlink()
 
 
-def _rewrite_then_move(path: Path, text: str, dest_dir: Path | str, new_name: str) -> Path:
+def _rewrite_then_move(path: Path, text: str, dest_dir: Path | str, new_name: str, *,
+                       prior_text: str | None = None, recovering: bool = False) -> Path:
     """Rewrite `path` and rename/move it as ONE step: both happen or neither does.
 
     Writing the new fields first and renaming afterwards left name and content
@@ -981,9 +992,9 @@ def _rewrite_then_move(path: Path, text: str, dest_dir: Path | str, new_name: st
     change anything, RoutingContractError is raised before a byte is written or moved.
     """
     try:
-        from .ticket_mover import _lifecycle_dest_cluster, _pull_status_forward, move_ticket
+        from .ticket_mover import _lifecycle_dest_cluster, _pull_status_forward, bach_lease, move_ticket
     except ImportError:
-        from ticket_mover import _lifecycle_dest_cluster, _pull_status_forward, move_ticket
+        from ticket_mover import _lifecycle_dest_cluster, _pull_status_forward, bach_lease, move_ticket
 
     planned = move_ticket(path, dest_dir, new_name=new_name, dry_run=True)
     original = path.read_bytes()
@@ -994,6 +1005,13 @@ def _rewrite_then_move(path: Path, text: str, dest_dir: Path | str, new_name: st
         raise RoutingContractError(
             f"refusing to move {path.name} to {planned.parent.name}: its STATUS does not "
             f"name the destination cluster {pull_cluster!r}; nothing was written or moved")
+    cfg = bach_lease.load_config()
+    if cfg["enabled"] and cfg.get("backend") == "mile201":
+        # Authenticate the original, still claimed file. Never publish an
+        # unclaimed ledger at the old name before the final remote check.
+        digest = content_hash(prior_text) if prior_text is not None else None
+        return move_ticket(path, dest_dir, new_name=new_name, expected_hash=digest,
+                           _contract=(original, written), _recovering=recovering)
     _atomic_write_bytes(path, written)
     try:
         return move_ticket(path, dest_dir, new_name=new_name)
@@ -1174,8 +1192,20 @@ def claim_contract(path: Path | str, *, host: str, actor: str, runner: str | Non
         final_name = _render_name(view.name.stem, view.name.target, None, host)
         if final_name != active_claim_name:  # no .via to drop: there is no second rename
             move_ticket(path, path.parent, dry_run=True, new_name=final_name)
-    claimed = move_ticket(path, path.parent, new_name=active_claim_name)
-    view = load_contract(claimed)
+    if __package__:
+        from .ticket_mover import require_edit_lease
+    else:
+        from ticket_mover import require_edit_lease
+    candidate = path.with_name(active_claim_name)
+    deadline = require_edit_lease(path, candidate)
+    if deadline:
+        # Keep the original in place until the target is complete. No API
+        # operation may separate a claim rename from its ledger update.
+        move_ticket(path, path.parent, new_name=active_claim_name, dry_run=True)
+        claimed = candidate
+    else:
+        claimed = move_ticket(path, path.parent, new_name=active_claim_name)
+        view = load_contract(claimed)
 
     selector = view.fields.get("MODEL_SELECTOR") or None
     former: list[Any] = _json_value(view.fields, "FORMER_BINDINGS", [])
@@ -1190,13 +1220,14 @@ def claim_contract(path: Path | str, *, host: str, actor: str, runner: str | Non
     if not allowed:
         # Keep the acquired claim fail-closed only long enough to restore the
         # original name. No contract content was changed yet.
-        move_ticket(claimed, claimed.parent, new_name=view.name.unclaimed())
+        if not deadline:
+            move_ticket(claimed, claimed.parent, new_name=view.name.unclaimed())
         raise ClaimDeniedError(note.get("reason") or "execution binding is not claimable")
 
     for item in rows:
         if item.get("system") == host:
             item.update(status="claimed", actor=actor, claimed_at=utc_text(instant))
-    lease_until = utc_text(instant + timedelta(seconds=lease_seconds))
+    lease_until = deadline or utc_text(instant + timedelta(seconds=lease_seconds))
     updates: dict[str, Any] = {
         "MODEL_SELECTOR": selector or "",
         "BINDING_STATE": "expired-unbound" if expired else ("active" if selector else "unbound"),
@@ -1209,6 +1240,11 @@ def claim_contract(path: Path | str, *, host: str, actor: str, runner: str | Non
         "SYSTEM_LEDGER": rows,
     }
     log = f"{utc_text(instant)}  Claim acquired by {actor} on {host}."
+    if deadline:
+        if path.read_text(encoding="utf-8") != view.text:
+            raise StaleContentError(path, path.read_text(encoding="utf-8"))
+        target = path.with_name(final_name) if expired else candidate
+        return _exclusive_rewrite_move(path, target, update_fields(view.text, updates, log=log))
     _atomic_rewrite(claimed, update_fields(view.text, updates, log=log))
     if expired:
         final_name = _render_name(view.name.stem, view.name.target, None, host)
@@ -1230,7 +1266,8 @@ def release_contract(path: Path | str, *, host: str,
                      reason: str | None = None,
                      worktree: str | None = None,
                      branch: str | None = None,
-                     handoff: Mapping[str, Any] | None = None) -> Path:
+                     handoff: Mapping[str, Any] | None = None,
+                     _recovering: bool = False) -> Path:
     """Release only the temporary claim; persistent target/via axes survive.
 
     Atomic: if the unclaimed name cannot be taken (duplicate ID, name occupied) nothing
@@ -1277,10 +1314,12 @@ def release_contract(path: Path | str, *, host: str,
         path.parent,
         _render_name(view.name.stem, view.name.target,
                      view.fields.get("MODEL_SELECTOR") or None, None),
+        prior_text=view.text, recovering=_recovering,
     )
 
 
 def recover_expired_claim(path: Path | str, *, now: datetime | str | None = None,
+                          reserve_for_release: bool = False,
                           reason: str = "lease_expired",
                           worktree: str | None = None,
                           branch: str | None = None) -> Path:
@@ -1307,7 +1346,28 @@ def recover_expired_claim(path: Path | str, *, now: datetime | str | None = None
         recovered_at=instant,
         text=view.text,
     )
-    return release_contract(path, host=view.name.claim, now=instant, handoff=handoff)
+    if reserve_for_release:
+        if __package__:
+            from .ticket_mover import _lease_warn, bach_lease
+        else:
+            from ticket_mover import _lease_warn, bach_lease
+        cfg = bach_lease.load_config()
+        if cfg["enabled"] and cfg.get("backend") == "mile201":
+            # The expired proof cannot be reused. Get a fresh generation
+            # before touching the file. A live worker always wins.
+            client = bach_lease._client(cfg, None, None)
+            client.acquire(bach_lease.ticket_id_of(Path(path).name), "")
+            finished = False
+            try:
+                if Path(path).read_text(encoding="utf-8") != view.text:
+                    raise ClaimDeniedError("ticket changed during recovery")
+                target = release_contract(path, host=view.name.claim, now=instant, handoff=handoff, _recovering=True)
+                finished = True
+                return target
+            finally:
+                if finished or client.new_claim:
+                    _lease_warn(Path(path).name, "return", reason_code="ticket_claim_released")
+    return release_contract(path, host=view.name.claim, now=instant, handoff=handoff, _recovering=True)
 
 
 def normalize_expired_binding(path: Path | str, *,
@@ -1456,7 +1516,7 @@ def complete_contract(path: Path | str, *, host: str, solved_dir: Path | str,
     text = update_fields(view.text, completion_updates, log=f"{utc_text(now)}  Contract completed by final target {host}.")
     target_name = _render_name(view.name.stem, view.name.target,
                                view.fields.get("MODEL_SELECTOR") or None, None)
-    return _rewrite_then_move(path, text, solved_dir, target_name)
+    return _rewrite_then_move(path, text, solved_dir, target_name, prior_text=view.text)
 
 
 def refresh_resolution(path: Path | str, *, resolver: Callable[..., Any] | None = None,
