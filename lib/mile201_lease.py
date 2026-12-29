@@ -188,6 +188,15 @@ class Mile201LeaseClient(shared.BachLeaseClient):
         self._reserve(ticket_id, entry, renew=True)
         return True
 
+    def retire_expired_release(self, key: str, entry: dict) -> bool:
+        """Only retire our own expired retry. This is not a confirmed remote release."""
+        if (not self.owns(entry) or entry.get("release_pending") is not True
+                or self._live(key, entry) or time.time() - entry["wall"] < entry["ttl_seconds"]
+                or time.monotonic() - entry["clock"] < entry["ttl_seconds"]):
+            return False
+        self._store(key, entry, None)
+        return True
+
     def release(self, ticket_id: str, outcome: str, result_ref: str = "", *,
                 reason_code: str | None = None, reason_detail: str | None = None) -> bool:
         entry = shared.load_state(self.cfg).get(ticket_id)

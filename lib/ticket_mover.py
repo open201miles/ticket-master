@@ -562,7 +562,30 @@ def _held_deadline(client, key: str) -> str:
     return datetime.fromtimestamp(entry["expires_at"], timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def require_edit_lease(path: Path, target: Path | None = None) -> str | None:
+def _check_file_claim(path: Path, key: str, host: str, *, taking: bool = False,
+                      recovering: bool = False, locations=None) -> None:
+    """The API proves the session. The file independently proves which ticket it may edit."""
+    if locations is None:
+        locations = _ticket_locations_by_id(queue_root(path), only=key).get(key, [])
+    if len(locations) != 1 or locations[0][1].resolve() != path.resolve():
+        raise bach_lease.LeaseConflictError("missing or ambiguous ticket location")
+    suffix = claim_suffix(path.name)
+    if suffix is None:
+        if not taking:
+            raise bach_lease.LeaseConflictError("missing file claim")
+    elif not recovering and suffix != host:
+        raise bach_lease.LeaseConflictError("file claim belongs to another host")
+    text = path.read_text(encoding="utf-8-sig")
+    fields = parse_fields(text)
+    if parse_ticket_name(path.name).is_v2 or fields.get("ROUTING_SCHEMA") == str(ROUTING_SCHEMA):
+        owners = [line.split(":", 1)[1].strip() for line in text.splitlines()
+                  if line.strip().startswith("CLAIMED_BY_HOST:")]
+        if (fields.get("ROUTING_SCHEMA") != str(ROUTING_SCHEMA)
+                or owners != [suffix or ""] or (fields.get("CLAIMED_BY_HOST") or None) != suffix):
+            raise bach_lease.LeaseConflictError("file claim and routing contract disagree")
+
+
+def require_edit_lease(path: Path, target: Path | None = None, *, recovering: bool = False) -> str | None:
     """Return a confirmed expiry, empty for triage or None outside mile201.
 
     A suffix in a waiting folder is historical. A suffix in a working
@@ -580,21 +603,42 @@ def require_edit_lease(path: Path, target: Path | None = None) -> str | None:
     taking = target and target.parent.name.upper() in WORKING_SUBDIRS and claim_suffix(target.name)
     if not taking and not (working and (claim_suffix(path.name) or key in bach_lease.load_state(cfg))):
         return ""
+    host = _normalize_host_token(socket.gethostname())
+    if taking and taking != host:
+        raise bach_lease.LeaseConflictError("destination claim belongs to another host")
+    before = path.read_bytes()
+    _check_file_claim(path, key, host, taking=bool(taking), recovering=recovering)
     client = bach_lease._client(cfg, None, None)
     if not client.renew(key):
         raise bach_lease.LeaseConflictError("claim explicitly before editing this ticket")
+    if path.read_bytes() != before:
+        raise StaleContentError(path, path.read_text(encoding="utf-8-sig"))
+    _check_file_claim(path, key, host, taking=bool(taking), recovering=recovering)
     return _held_deadline(client, key)
 
 
 def align_claim_deadline(text: str, deadline: str | None) -> str:
     if deadline:
         fields = parse_fields(text)
-        if fields.get("ROUTING_SCHEMA") == str(ROUTING_SCHEMA) and fields.get("CLAIMED_BY_HOST"):
+        if (fields.get("ROUTING_SCHEMA") == str(ROUTING_SCHEMA) and fields.get("CLAIMED_BY_HOST")
+                and fields.get("CLAIM_LEASE_UNTIL") != deadline):
             return update_fields(text, {"CLAIM_LEASE_UNTIL": deadline})
     return text
 
 
-def _lease_take(source: Path, host: str, dry_run: bool) -> tuple[bool, str | None]:
+def _align_claim_bytes(data: bytes, deadline: str | None) -> bytes:
+    if not deadline or b"CLAIM_LEASE_UNTIL" not in data:
+        return data
+    text = data.decode("utf-8-sig").replace("\r\n", "\n")
+    aligned = align_claim_deadline(text, deadline)
+    if aligned == text:
+        return data
+    if b"\r\n" in data:
+        aligned = aligned.replace("\n", "\r\n")
+    return aligned.encode("utf-8-sig" if data.startswith(b"\xef\xbb\xbf") else "utf-8")
+
+
+def _lease_take(source: Path, host: str, dry_run: bool, previous_host: str | None = None) -> tuple[bool, str | None]:
     """Take the optional BACH task lease BEFORE a claim rename (lib/bach_lease.py).
 
     Off by default and a no-op for `dry_run`. Returns `(leased, fallback_reason)`.
@@ -605,9 +649,19 @@ def _lease_take(source: Path, host: str, dry_run: bool) -> tuple[bool, str | Non
         return False, None
     cfg = bach_lease.load_config()
     if cfg["enabled"] and cfg.get("backend") == "mile201":
+        key = bach_lease.ticket_id_of(source.name)
+        before = source.read_bytes()
+        _check_file_claim(source, key, previous_host or host, taking=not previous_host)
         client = bach_lease._client(cfg, None, host)
         bach_lease.claim_lease_status(source, host=host, client=client)
-        # Roll back only a new claim, never a renewal of an existing reservation.
+        try:
+            if source.read_bytes() != before:
+                raise StaleContentError(source, source.read_text(encoding="utf-8-sig"))
+            _check_file_claim(source, key, previous_host or host, taking=not previous_host)
+        except BaseException:
+            if client.new_claim:
+                _lease_warn(source.name, "return", reason_code="ticket_claim_rollback")
+            raise
         return client.new_claim, None
     return bach_lease.claim_lease_status(source, host=host)
 
@@ -829,7 +883,7 @@ def claim_current_host(ticket: Path | str, *, claim_host: str, sync_root: Path |
         planned = move_ticket(source, source.parent, new_name=claimed_name, dry_run=True, _handoff=handoff)
         if dry_run:
             return planned
-        leased, fallback_reason = _lease_take(source, host, dry_run)
+        leased, fallback_reason = _lease_take(source, host, dry_run, existing)
         try:
             claimed = move_ticket(source, source.parent, new_name=claimed_name, _handoff=handoff)
         except BaseException:
@@ -921,7 +975,7 @@ def claim_contract_current_host(ticket: Path | str, *, claim_host: str,
     native = cfg["enabled"] and cfg.get("backend") == "mile201"
     leased, fallback_reason = False, None
     if native:
-        leased, fallback_reason = _lease_take(source, host, dry_run)
+        leased, fallback_reason = _lease_take(source, host, dry_run, parsed.claim if recover_expired else None)
     try:
         if recover_expired and parsed.claim:
             source = recover_expired_claim(
@@ -1189,7 +1243,9 @@ def move_ticket(source: Path | str, dest_dir: Path | str,
                 expected_hash: str | None = None,
                 acknowledged_decisions: list[str] | None = None,
                 decisions_index: Path | str | None = None,
-                _handoff: _LegacyClaimHandoff | None = None) -> Path:
+                _handoff: _LegacyClaimHandoff | None = None,
+                _contract: tuple[bytes, bytes] | None = None,
+                _recovering: bool = False) -> Path:
     """Move a ticket file into dest_dir, by default under its current filename.
 
     Fails closed: if dest_dir already contains a file with that name, nothing
@@ -1333,8 +1389,13 @@ def move_ticket(source: Path | str, dest_dir: Path | str,
         current_text = source.read_text(encoding="utf-8")
         if content_hash(current_text) != expected_hash:
             raise StaleContentError(source, current_text)
+    deadline = None
     if not dry_run:
-        require_edit_lease(source, target)
+        deadline = require_edit_lease(source, target, recovering=_recovering or _handoff is not None)
+        if expected_hash is not None:
+            current_text = source.read_text(encoding="utf-8")
+            if content_hash(current_text) != expected_hash:
+                raise StaleContentError(source, current_text)
     if readback_line and not dry_run:
         # Written into the SOURCE before the copy, so the protocol travels with
         # the ticket in the same atomic move instead of needing a second write
@@ -1367,6 +1428,13 @@ def move_ticket(source: Path | str, dest_dir: Path | str,
     if _handoff is not None:
         # Publish the prepared record only at the exclusive destination.
         out = _handoff.output
+    elif _contract is not None:
+        original, written = _contract
+        if data != original:
+            raise StaleContentError(source, source.read_text(encoding="utf-8"))
+        out = written
+    elif deadline and dest_dir.name.upper() in WORKING_SUBDIRS and claim_suffix(target.name):
+        out = _align_claim_bytes(out, deadline)
 
     dest_dir.mkdir(parents=True, exist_ok=True)
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
@@ -1541,7 +1609,8 @@ def mark_delegated(ticket: Path | str, agent: str, *,
     if not ticket.is_file():
         raise FileNotFoundError(f"ticket does not exist or is not a file: {ticket}")
     require_ticket_in_verified_queue(ticket)
-    text = ticket.read_text(encoding="utf-8", errors="replace")
+    original = ticket.read_bytes()
+    text = original.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
     marker = f"DELEGIERT_AN: {agent}"
     provenance = resolve_session_provenance(
         session, agent=agent, host=session_host,
@@ -1570,8 +1639,13 @@ def mark_delegated(ticket: Path | str, agent: str, *,
         text = text.rstrip("\n") + f"\n{marker}\n"
     if provenance.stamp not in text:
         text = text.rstrip("\n") + f"\n{provenance.stamp}\n"
-    require_edit_lease(ticket)
-    atomic_write_text(ticket, text)
+    deadline = require_edit_lease(ticket)
+    if ticket.read_bytes() != original:
+        raise StaleContentError(ticket, ticket.read_text(encoding="utf-8-sig"))
+    if deadline:
+        atomic_write_text(ticket, align_claim_deadline(text, deadline), expected=original)
+    else:
+        atomic_write_text(ticket, text)
 
 
 def release_refusal_hint(reason: str) -> str | None:
@@ -1667,7 +1741,7 @@ def release_claims(base: Path | str, *, host: str,
     return (freed, refused, held) if report_refused else freed
 
 
-def _ticket_locations_by_id(base: Path) -> dict[str, list[tuple[str, Path]]]:
+def _ticket_locations_by_id(base: Path, *, only: str | None = None) -> dict[str, list[tuple[str, Path]]]:
     """Map exact `T-YYYYMMDD-...` IDs to `(cluster, path)` across all lifecycle folders."""
     locations: dict[str, list[tuple[str, Path]]] = {}
     for sub in _LIFECYCLE_SUBDIRS:
@@ -1676,7 +1750,7 @@ def _ticket_locations_by_id(base: Path) -> dict[str, list[tuple[str, Path]]]:
             continue
         cluster = sub or "INBOX"
         for entry in sorted(directory.iterdir()):
-            if not entry.is_file():
+            if (only and not entry.name.startswith(only)) or not entry.is_file():
                 continue
             if not TICKET_FILENAME_RE.match(entry.name):
                 try:
@@ -1772,8 +1846,10 @@ def maintain_lease_cache(tickets_dir: Path | str, *, host: str | None = None,
             # The file suffix retains the verified host spelling. The receipt
             # uses an uppercase worker ID, checked independently by owns().
             file_host = _normalize_host_token(host or socket.gethostname())
-            if len(locs) > 1 or (locs and locs[0][0] in WORKING_SUBDIRS
-                                 and claim_suffix(locs[0][1].name) != file_host):
+            try:
+                if len(locs) > 1 or (locs and locs[0][0] in WORKING_SUBDIRS):
+                    _check_file_claim(locs[0][1], ticket_id, file_host, locations=locs)
+            except (ValueError, RuntimeError, OSError):
                 results.append((ticket_id, "error", "ambiguous or missing file claim; not renewed"))
                 continue
         if not locs:
@@ -1820,8 +1896,7 @@ def _sync_v2_renewals(queue: Path, results: list[tuple[str, bool, str]], host: s
             if len(matches) != 1 or matches[0][0] not in WORKING_SUBDIRS:
                 raise bach_lease.LeaseConflictError("ticket location changed during renewal")
             path = matches[0][1]
-            if claim_suffix(path.name) != host:
-                raise bach_lease.LeaseConflictError("ticket claim changed during renewal")
+            _check_file_claim(path, key, host, locations=matches)
             if not parse_ticket_name(path.name).is_v2:
                 continue
             original = path.read_bytes()
@@ -1831,12 +1906,10 @@ def _sync_v2_renewals(queue: Path, results: list[tuple[str, bool, str]], host: s
             deadline = _held_deadline(bach_lease._client(cfg, None, host), key)
             if parse_fields(text).get("CLAIM_LEASE_UNTIL") == deadline:
                 continue
-            updated = align_claim_deadline(text.replace("\r\n", "\n"), deadline)
-            if b"\r\n" in original:
-                updated = updated.replace("\n", "\r\n")
+            updated = _align_claim_bytes(original, deadline)
             if path.read_bytes() != original:
                 raise bach_lease.LeaseConflictError("ticket changed during renewal")
-            _atomic_write_bytes(path, updated.encode("utf-8-sig" if original.startswith(b"\xef\xbb\xbf") else "utf-8"))
+            _atomic_write_bytes(path, updated, expected=original)
         except (ValueError, RuntimeError, OSError):
             results[index] = (key, False, "file deadline not confirmed; check the ticket before continuing")
 

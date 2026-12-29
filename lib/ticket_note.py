@@ -191,6 +191,8 @@ def update_ticket_note(
                 handle.write(final_bytes)
                 handle.flush()
                 os.fsync(handle.fileno())
+            if deadline and ticket_path.read_bytes() != raw_bytes:
+                raise StaleContentError(ticket_path, ticket_path.read_text(encoding="utf-8-sig"))
             os.replace(tmp_path, ticket_path)
         finally:
             if tmp_path.exists():

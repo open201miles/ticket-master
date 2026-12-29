@@ -935,7 +935,10 @@ def clean_inactive_lease(ticket_id: str, outcome: str, *, result_ref: str = "",
         if entry is None:
             return "absent", "not in cache"
         if cfg.get("backend") == "mile201":
-            if _client(cfg, client, None).release(ticket_id, outcome):
+            active = _client(cfg, client, None)
+            if active.retire_expired_release(ticket_id, entry):
+                return "removed", "expired local receipt retired; remote release unconfirmed"
+            if active.release(ticket_id, outcome):
                 return "released", "reservation released"
             return "error", "reservation not released"
         task_id = _valid_task_id(entry.get("task_id"))

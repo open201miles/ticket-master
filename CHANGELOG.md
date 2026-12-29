@@ -6,6 +6,8 @@ All notable changes to ticket-master are documented here.
 
 ### Local mile201 ticket reservations
 
+- Recheck file identity and ownership across remote calls, preserve concurrent edits and align active ticket deadlines. Retire expired local release retries separately from confirmed releases.
+
 - Add an opt-in adapter for the `mile201.task-lease.v1` protocol. It coordinates workers on a single local service by ticket ID, session and generation. Existing BACH and disabled configurations keep their behavior.
 - Protect ticket notes and lifecycle transitions with confirmed reservations, including contract deadlines, pending release retries and explicit recovery. No fallback to a filename or automatic adoption by another session.
 

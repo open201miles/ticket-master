@@ -475,3 +475,204 @@ def test_same_session_receipt_cannot_renew_a_different_file_claim(native):
     count = len(native.lead.calls)
     assert mover._cli(["--renew-leases", "--host", "HOST-A", "--tickets-dir", str(native.queue)]) == 1
     assert moved.is_file() and len(native.lead.calls) == count
+
+
+@pytest.mark.parametrize("operation", ["delegate", "move", "release", "rewrite", "note"])
+@pytest.mark.parametrize("v2", [False, True])
+def test_concurrent_write_during_contact_is_not_lost(native, monkeypatch, v2, operation):
+    owned = claim_v2(native, v2_ticket(native)) if v2 else native.claim()
+    before = owned.read_bytes()
+    text, digest = routing.read_for_update(owned)
+    concurrent = before + b"\nExternal writer during contact\n"
+
+    def interleave(port, path, *args):
+        if path.endswith("/renew"):
+            owned.write_bytes(concurrent)
+        return native.lead(port, path, *args)
+
+    monkeypatch.setattr(local, "_post", interleave)
+    with pytest.raises(routing.StaleContentError):
+        if operation == "delegate":
+            mover.mark_delegated(owned, "reviewer")
+        elif operation == "move":
+            mover.move_ticket(owned, native.queue / "SOLVED", expected_hash=digest)
+        elif operation == "release":
+            mover.release_claim(owned)
+        elif operation == "note":
+            ticket_note.update_ticket_note(owned, verlauf="Checkpoint")
+        else:
+            routing.atomic_rewrite_if_unchanged(owned, text + "own write\n", digest)
+    assert owned.read_bytes() == concurrent
+    assert not list((native.queue / "SOLVED").glob("T-*.txt"))
+    assert not any(path.endswith("/release") for path, _ in native.lead.calls)
+
+
+@pytest.mark.parametrize("problem", ["suffix", "contract", "duplicate", "missing-suffix"])
+@pytest.mark.parametrize("operation", ["delegate", "note", "release", "move", "rewrite", "renew"])
+def test_verify_file_owner_and_unique_location_before_each_write(native, problem, operation):
+    owned = claim_v2(native, v2_ticket(native)) if problem == "contract" else native.claim()
+    if problem == "contract":
+        text = routing.update_fields(owned.read_text(encoding="utf-8"), {"CLAIMED_BY_HOST": "HOST-B"})
+        owned.write_text(text, encoding="utf-8")
+    elif problem == "duplicate":
+        (native.queue / "SOLVED" / (KEY + ".HOST-B.txt")).write_bytes(owned.read_bytes())
+    else:
+        suffix = ".HOST-B.txt" if problem == "suffix" else ".txt"
+        owned = owned.rename(owned.with_name(KEY + suffix))
+    before = owned.read_bytes()
+    count = len(native.lead.calls)
+    if operation == "renew":
+        assert mover._cli(["--renew-leases", "--host", "HOST-A", "--tickets-dir", str(native.queue)]) == 1
+    elif operation == "release" and problem == "missing-suffix":
+        assert mover.release_claim(owned) == owned  # already unclaimed, no side effects
+    else:
+        with pytest.raises((lease.LeaseConflictError, routing.ClaimDeniedError, mover.TicketCollisionError)):
+            if operation == "delegate":
+                mover.mark_delegated(owned, "reviewer")
+            elif operation == "note":
+                ticket_note.update_ticket_note(owned, verlauf="Checkpoint")
+            elif operation == "move":
+                mover.move_ticket(owned, native.queue / "SOLVED")
+            elif operation == "release":
+                mover.release_claim(owned)
+            else:
+                text, digest = routing.read_for_update(owned)
+                routing.atomic_rewrite_if_unchanged(owned, text + "change\n", digest)
+    assert len(native.lead.calls) == count
+    assert owned.read_bytes() == before
+
+
+@pytest.mark.parametrize("operation", ["delegate", "queued", "rewrite", "note"])
+def test_active_contract_uses_post_contact_deadline(native, operation):
+    owned = claim_v2(native, v2_ticket(native))
+    key = lease.ticket_id_of(owned.name)
+    first = deadline(owned)
+    native.lead.now += 45
+    if operation == "delegate":
+        mover.mark_delegated(owned, "reviewer")
+    elif operation == "queued":
+        owned = mover.move_ticket(owned, native.queue / "QUEUED")
+    elif operation == "note":
+        ticket_note.update_ticket_note(owned, verlauf="Checkpoint")
+    else:
+        text, digest = routing.read_for_update(owned)
+        routing.atomic_rewrite_if_unchanged(owned, text + "change\n", digest)
+    assert deadline(owned) == first + 45 == lease.load_state(native.cfg)[key]["expires_at"]
+
+
+@pytest.mark.parametrize("response", [503, 409])
+def test_expired_pending_release_is_retired_without_claim_or_renewal(native, monkeypatch, response, capsys):
+    monkeypatch.setattr(local, "time", SimpleNamespace(time=lambda: native.lead.now, monotonic=lambda: native.lead.now))
+    owned = native.claim()
+
+    def lost(port, path, *args):
+        result = native.lead(port, path, *args)
+        if path.endswith("/release"):
+            return response, {}
+        return result
+
+    monkeypatch.setattr(local, "_post", lost)
+    assert mover.release_claim(owned) == native.path
+    entry = lease.load_state(native.cfg)[KEY]
+    assert entry["release_pending"]
+    args = ["--renew-leases", "--host", "HOST-A", "--tickets-dir", str(native.queue)]
+    native.lead.now += 30
+    assert mover._cli(args) == 1
+    assert lease.load_state(native.cfg)[KEY] == entry
+    assert native.lead.calls[-1][0].endswith("/release")
+    capsys.readouterr()
+    native.lead.calls.clear()
+    native.lead.now += 30
+    assert mover._cli(args) == 0
+    assert not lease.load_state(native.cfg)
+    assert "REMOVED" in capsys.readouterr().out
+    assert mover._cli(args) == 0
+    assert not native.lead.calls and native.path.is_file()
+
+
+def test_duplicate_appearing_during_contact_aborts_the_write(native, monkeypatch):
+    owned = native.claim()
+    before = owned.read_bytes()
+
+    def interleave(port, path, *args):
+        if path.endswith("/renew"):
+            (native.queue / "SOLVED" / (KEY + ".txt")).write_bytes(before)
+        return native.lead(port, path, *args)
+
+    monkeypatch.setattr(local, "_post", interleave)
+    with pytest.raises(lease.LeaseConflictError):
+        ticket_note.update_ticket_note(owned, verlauf="checkpoint")
+    assert owned.read_bytes() == before
+
+
+@pytest.mark.parametrize("kind", ["mismatch", "repeated", "missing"])
+def test_claim_header_must_be_unambiguous_before_renewal(native, kind):
+    ticket = claim_v2(native, v2_ticket(native))
+    data = ticket.read_text(encoding="utf-8")
+    line = "CLAIMED_BY_HOST: HOST-A"
+    assert line in data
+    changed = {"repeated": line + "\n" + line, "missing": "", "mismatch": "CLAIMED_BY_HOST: HOST-B"}
+    ticket.write_text(data.replace(line, changed[kind]), encoding="utf-8")
+    before = ticket.read_bytes()
+    calls = len(native.lead.calls)
+    with pytest.raises(lease.LeaseConflictError):
+        mover.mark_delegated(ticket, "other")
+    assert mover._cli(["--renew-leases", "--host", "HOST-A", "--tickets-dir", str(native.queue)]) == 1
+    assert ticket.read_bytes() == before and len(native.lead.calls) == calls
+
+
+def test_a_release_response_cannot_clear_a_newer_generation(native, monkeypatch):
+    native.claim()
+
+    def take_later(port, path, *args):
+        pending = lease.load_state(native.cfg)[KEY]
+        assert pending["release_pending"]
+        replacement = dict(pending, fence=4, lease_id="ca" * 16)
+        replacement.pop("release_pending")
+        assert lease._update_cache_entry(native.cfg, KEY, pending, replacement)
+        return native.lead(port, path, *args)
+
+    monkeypatch.setattr(local, "_post", take_later)
+    assert lease.release_lease(native.path.name, "return") is not None
+    assert lease.load_state(native.cfg)[KEY]["fence"] == 4
+
+
+def test_unconfirmed_release_retirement_needs_both_clocks_and_the_same_session(native, monkeypatch):
+    now = [native.lead.now, 500.0]
+    monkeypatch.setattr(local, "time", SimpleNamespace(time=lambda: now[0], monotonic=lambda: now[1]))
+    owned = native.claim()
+    real = native.lead
+
+    def fail(port, path, *args):
+        return (503, {}) if path.endswith("/release") else real(port, path, *args)
+
+    monkeypatch.setattr(local, "_post", fail)
+    mover.release_claim(owned)
+    entry = lease.load_state(native.cfg)[KEY]
+    now[0] += 65
+    assert lease.clean_inactive_lease(KEY, "return")[0] == "error"
+    now[1] += 65
+    monkeypatch.setenv(SESSION, "different")
+    assert lease.clean_inactive_lease(KEY, "return")[0] == "error"
+    assert lease.load_state(native.cfg)[KEY] == entry
+    monkeypatch.setenv(SESSION, "first local session")
+    assert lease.clean_inactive_lease(KEY, "return")[0] == "removed"
+    assert not lease.load_state(native.cfg)
+
+
+def test_contract_release_does_not_expose_an_intermediate_file(native, monkeypatch):
+    source = v2_ticket(native)
+    owned = claim_v2(native, source)
+    previous = owned.read_bytes()
+    history = []
+
+    def observe(port, path, *args):
+        if path.endswith("/renew"):
+            history.append((owned.read_bytes(), source.exists()))
+        return native.lead(port, path, *args)
+
+    monkeypatch.setattr(local, "_post", observe)
+    assert mover.release_claim(owned) == source
+    assert history == [(previous, False)]
+    assert not routing.load_contract(source).fields["CLAIMED_BY_HOST"]
+    assert not lease.load_state(native.cfg)

@@ -936,16 +936,16 @@ def _atomic_rewrite(path: Path, text: str) -> None:
     text = align_claim_deadline(text, require_edit_lease(path))
     if path.read_bytes() != before:
         raise StaleContentError(path, path.read_text(encoding="utf-8"))
-    _atomic_write_bytes(path, text.encode("utf-8"))
+    _atomic_write_bytes(path, text.encode("utf-8"), expected=before)
 
 
-def atomic_write_text(path: Path, text: str) -> None:
+def atomic_write_text(path: Path, text: str, *, expected: bytes | None = None) -> None:
     """`Path.write_text(text, encoding="utf-8")` as an atomic replace: the same bytes on disk (platform newline
     translation included), but a write that breaks half way no longer truncates the file."""
-    _atomic_write_bytes(Path(path), text.replace("\n", os.linesep).encode("utf-8"))
+    _atomic_write_bytes(Path(path), text.replace("\n", os.linesep).encode("utf-8"), expected=expected)
 
 
-def _atomic_write_bytes(path: Path, data: bytes) -> None:
+def _atomic_write_bytes(path: Path, data: bytes, *, expected: bytes | None = None) -> None:
     _require_verified_queue(path)
     fd, raw_tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     tmp = Path(raw_tmp)
@@ -954,13 +954,16 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
+        if expected is not None and path.read_bytes() != expected:
+            raise StaleContentError(path, path.read_text(encoding="utf-8-sig"))
         os.replace(tmp, path)
     finally:
         if tmp.exists():
             tmp.unlink()
 
 
-def _rewrite_then_move(path: Path, text: str, dest_dir: Path | str, new_name: str) -> Path:
+def _rewrite_then_move(path: Path, text: str, dest_dir: Path | str, new_name: str, *,
+                       prior_text: str | None = None, recovering: bool = False) -> Path:
     """Rewrite `path` and rename/move it as ONE step: both happen or neither does.
 
     Writing the new fields first and renaming afterwards left name and content
@@ -989,9 +992,9 @@ def _rewrite_then_move(path: Path, text: str, dest_dir: Path | str, new_name: st
     change anything, RoutingContractError is raised before a byte is written or moved.
     """
     try:
-        from .ticket_mover import _lifecycle_dest_cluster, _pull_status_forward, move_ticket, require_edit_lease
+        from .ticket_mover import _lifecycle_dest_cluster, _pull_status_forward, bach_lease, move_ticket
     except ImportError:
-        from ticket_mover import _lifecycle_dest_cluster, _pull_status_forward, move_ticket, require_edit_lease
+        from ticket_mover import _lifecycle_dest_cluster, _pull_status_forward, bach_lease, move_ticket
 
     planned = move_ticket(path, dest_dir, new_name=new_name, dry_run=True)
     original = path.read_bytes()
@@ -1002,7 +1005,13 @@ def _rewrite_then_move(path: Path, text: str, dest_dir: Path | str, new_name: st
         raise RoutingContractError(
             f"refusing to move {path.name} to {planned.parent.name}: its STATUS does not "
             f"name the destination cluster {pull_cluster!r}; nothing was written or moved")
-    require_edit_lease(path, planned)
+    cfg = bach_lease.load_config()
+    if cfg["enabled"] and cfg.get("backend") == "mile201":
+        # Authenticate the original, still claimed file. Never publish an
+        # unclaimed ledger at the old name before the final remote check.
+        digest = content_hash(prior_text) if prior_text is not None else None
+        return move_ticket(path, dest_dir, new_name=new_name, expected_hash=digest,
+                           _contract=(original, written), _recovering=recovering)
     _atomic_write_bytes(path, written)
     try:
         return move_ticket(path, dest_dir, new_name=new_name)
@@ -1257,7 +1266,8 @@ def release_contract(path: Path | str, *, host: str,
                      reason: str | None = None,
                      worktree: str | None = None,
                      branch: str | None = None,
-                     handoff: Mapping[str, Any] | None = None) -> Path:
+                     handoff: Mapping[str, Any] | None = None,
+                     _recovering: bool = False) -> Path:
     """Release only the temporary claim; persistent target/via axes survive.
 
     Atomic: if the unclaimed name cannot be taken (duplicate ID, name occupied) nothing
@@ -1304,6 +1314,7 @@ def release_contract(path: Path | str, *, host: str,
         path.parent,
         _render_name(view.name.stem, view.name.target,
                      view.fields.get("MODEL_SELECTOR") or None, None),
+        prior_text=view.text, recovering=_recovering,
     )
 
 
@@ -1350,13 +1361,13 @@ def recover_expired_claim(path: Path | str, *, now: datetime | str | None = None
             try:
                 if Path(path).read_text(encoding="utf-8") != view.text:
                     raise ClaimDeniedError("ticket changed during recovery")
-                target = release_contract(path, host=view.name.claim, now=instant, handoff=handoff)
+                target = release_contract(path, host=view.name.claim, now=instant, handoff=handoff, _recovering=True)
                 finished = True
                 return target
             finally:
                 if finished or client.new_claim:
                     _lease_warn(Path(path).name, "return", reason_code="ticket_claim_released")
-    return release_contract(path, host=view.name.claim, now=instant, handoff=handoff)
+    return release_contract(path, host=view.name.claim, now=instant, handoff=handoff, _recovering=True)
 
 
 def normalize_expired_binding(path: Path | str, *,
@@ -1505,7 +1516,7 @@ def complete_contract(path: Path | str, *, host: str, solved_dir: Path | str,
     text = update_fields(view.text, completion_updates, log=f"{utc_text(now)}  Contract completed by final target {host}.")
     target_name = _render_name(view.name.stem, view.name.target,
                                view.fields.get("MODEL_SELECTOR") or None, None)
-    return _rewrite_then_move(path, text, solved_dir, target_name)
+    return _rewrite_then_move(path, text, solved_dir, target_name, prior_text=view.text)
 
 
 def refresh_resolution(path: Path | str, *, resolver: Callable[..., Any] | None = None,
