@@ -4,6 +4,10 @@ All notable changes to ticket-master are documented here.
 
 ## [Unreleased]
 
+### Bundle pointer keeps the line endings of the ticket (T-20261219-100771986)
+
+- On Windows, writing the `BUNDLE_ID` line turned every CRLF of a CRLF ticket into CR CR LF. The pointer is now written into the original bytes, with the line ending the ticket already uses. Replacing an existing pointer no longer drops the CR of that line, and a ticket that only mentions `BUNDLE_ID:` inside a sentence now gets its pointer.
+
 ### Local mile201 ticket reservations
 
 - Recheck file identity and ownership across remote calls, preserve concurrent edits and align active ticket deadlines. Retire expired local release retries separately from confirmed releases.
