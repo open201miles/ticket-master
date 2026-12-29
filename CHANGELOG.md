@@ -4,6 +4,10 @@ All notable changes to ticket-master are documented here.
 
 ## [Unreleased]
 
+### Agent library
+
+- Stop offering the retired TICKET-WRITER audit prompt as a new role. Keep the historical prompts, ticket capture and the independent System Auditor integration available.
+
 ### Local mile201 ticket reservations
 
 - Recheck file identity and ownership across remote calls, preserve concurrent edits and align active ticket deadlines. Retire expired local release retries separately from confirmed releases.

@@ -256,6 +256,21 @@ def test_ellmos_module_manifest_validity():
     assert manifest.get("boundaries", {}).get("data") == "user-local"
 
 
+def test_role_library_exports_current_prompts_and_preserves_ticket_capture():
+    manifest = json.loads((REPO_ROOT / "ellmos-module.v2.json").read_text(encoding="utf-8"))
+    roles = {role["id"]: role for role in manifest["roles"]}
+    assert "ticket-writer" not in roles
+    assert roles["ticket-master"]["prompt"] == "prompts/TICKET-MASTER.en.md"
+    for role in roles.values():
+        prompt = REPO_ROOT / role["prompt"]
+        assert prompt.is_file()
+        assert not prompt.name.startswith("TICKET-WRITER.")
+        assert "SUPERSEDED" not in prompt.read_text(encoding="utf-8").splitlines()[0]
+
+    assert "tickets.capture" in manifest["provides"]
+    assert (REPO_ROOT / "lib/ticket_writer.py").is_file()
+
+
 def test_utf8_encoding_cleanliness():
     """Verify all text files in repository are valid UTF-8 without double-encoded mojibake or replacement chars."""
     mojibake_sequences = [b"\xc3\x83\xc2\xa4", b"\xc3\x83\xc2\xb6", b"\xc3\x83\xc2\xbc", b"\xc3\x83\xc2\x9f"]
