@@ -23,10 +23,10 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from .routing_contract import atomic_write_text
+    from .routing_contract import _atomic_write_bytes
     from .ticket_writer import ID_DIGITS, draw_id, require_ticket_in_verified_queue
 except ImportError:
-    from routing_contract import atomic_write_text
+    from routing_contract import _atomic_write_bytes
     from ticket_writer import ID_DIGITS, draw_id, require_ticket_in_verified_queue
 
 
@@ -514,8 +514,10 @@ def _write_ticket_bundle_pointer(
         raise PreimageConflictError(f"ticket file {ticket_path} changed before pointer write")
     text = raw.decode("utf-8")
     pointer_line = f"BUNDLE_ID:     {bundle_id} (Peers: {', '.join(peer_ids)})"
-    if "BUNDLE_ID:" in text:
-        text = re.sub(r"^BUNDLE_ID:.*$", pointer_line, text, count=1, flags=re.MULTILINE)
-    else:
-        text = text.rstrip("\r\n") + "\n" + pointer_line + "\n"
-    atomic_write_text(ticket_path, text)
+    # Bytes in, bytes out: the line endings of the ticket stay as they are.
+    eol = "\r\n" if "\r\n" in text else "\n"
+    text, replaced = re.subn(
+        r"^BUNDLE_ID:[^\r\n]*", lambda _: pointer_line, text, count=1, flags=re.MULTILINE)
+    if not replaced:
+        text = text.rstrip("\r\n") + eol + pointer_line + eol
+    _atomic_write_bytes(ticket_path, text.encode("utf-8"), expected=raw)

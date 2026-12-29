@@ -320,11 +320,11 @@ def test_in_place_ticket_rewrite_failure_keeps_ticket(tmp_path, monkeypatch, rea
     assert _tmp_files(queue) == []
 
 
-@pytest.mark.parametrize("site", IN_PLACE_SITES, ids=SITE_IDS)
+# The bundle pointer keeps the line endings of the ticket instead (tests/test_ticket_bundles.py).
+@pytest.mark.parametrize("site", IN_PLACE_SITES[1:], ids=SITE_IDS[1:])
 def test_in_place_ticket_rewrite_writes_the_same_bytes_as_write_text(tmp_path, monkeypatch, readback_line, site):
     new_dir, old_dir = tmp_path / "new", tmp_path / "old"
     written_new = site(_ticket(_queue(new_dir))).read_bytes()
-    monkeypatch.setattr(ticket_bundles, "atomic_write_text", _old_write_text)
     monkeypatch.setattr(ticket_mover, "atomic_write_text", _old_write_text)
     written_old = site(_ticket(_queue(old_dir))).read_bytes()
     assert written_new == written_old

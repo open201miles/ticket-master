@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -260,3 +261,23 @@ def test_write_ticket_bundle_pointer_refuses_unverified_queue(tmp_path):
             peer_ids=[],
             expected_sha256=meta["preimage_sha256"],
         )
+
+
+@pytest.mark.parametrize("eol", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("extra", [[], ["BUNDLE_ID:     B-20260101-001 (Peers: )"], ["see BUNDLE_ID: in the notes"]],
+                         ids=["append", "replace", "mention-only"])
+def test_write_ticket_bundle_pointer_keeps_line_endings(tmp_path, eol, extra):
+    ticket = _write_ticket(
+        tmp_path / "ACTIONABLE", "T-20261027-111111111.HOST-A.txt", ticket_id="T-20261027-111111111")
+    lines = ticket.read_text(encoding="utf-8").splitlines()
+    lines[1:1] = extra
+    ticket.write_bytes((eol.join(lines) + eol).encode("utf-8"))
+    _write_ticket_bundle_pointer(
+        ticket, bundle_id="B-20261031-001", peer_ids=["T-20261027-222222222"],
+        expected_sha256=hashlib.sha256(ticket.read_bytes()).hexdigest())
+    pointer = "BUNDLE_ID:     B-20261031-001 (Peers: T-20261027-222222222)"
+    if extra and extra[0].startswith("BUNDLE_ID:"):
+        lines[1] = pointer
+    else:
+        lines.append(pointer)
+    assert ticket.read_bytes() == (eol.join(lines) + eol).encode("utf-8")
